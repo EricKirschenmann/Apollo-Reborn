@@ -23,6 +23,14 @@ void ApolloShowHiddenLinksForPage(id client, NSString *username, NSString *subre
                                   NSDate *_Nullable olderThan, NSDate *_Nullable cutoff,
                                   ApolloShowHiddenLinksCompletion completion);
 
+// Builds (or brings up to date) `username`'s Hidden list index in the
+// background, so the first subreddit page doesn't wait for it. Main thread only.
+void ApolloShowHiddenBuildIndex(id client, NSString *username);
+
+// Builds the active account's index when Show Hidden Posts is on and it's an
+// API-key account (ApolloShowHiddenPostsHooks.xm). Main thread only.
+void ApolloShowHiddenBuildIndexIfEnabled(void);
+
 // Makes the next page check the top of the Hidden list for new hides, without
 // waiting out the usual 2 minutes. Main thread only.
 void ApolloShowHiddenForgetHiddenLinks(void);

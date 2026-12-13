@@ -364,6 +364,20 @@ void ApolloShowHiddenLinksForPage(id client, NSString *username, NSString *subre
     ApolloShowHiddenPump(index);
 }
 
+void ApolloShowHiddenBuildIndex(id client, NSString *username) {
+    if (username.length == 0 || !client) return;
+    ApolloShowHiddenIndex *index = ApolloShowHiddenIndexFor(username);
+    index.client = client;
+    if (!index.headNew) index.headNew = [NSMutableArray array];
+    if (index.complete && index.headSynced) return;
+    ApolloLog(@"[ShowHidden] index for u/%@: building ahead of time", index.username);
+    // A waiter that needs the whole list keeps the build going to the end.
+    ApolloShowHiddenWaiter *waiter = [ApolloShowHiddenWaiter new];
+    waiter.ready = ^{};
+    [index.waiters addObject:waiter];
+    ApolloShowHiddenPump(index);
+}
+
 void ApolloShowHiddenForgetHiddenLinks(void) {
     // Sync new hides at the top on the next page.
     for (ApolloShowHiddenIndex *index in ApolloShowHiddenIndexes().allValues) {

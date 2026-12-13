@@ -18,6 +18,7 @@
 #import "ApolloAccountCredentials.h"
 #import "ApolloActionMenu.h"
 #import "ApolloActionMenuLayout.h"
+#import "ApolloClasses.h"
 #import "ApolloCommon.h"
 #import "ApolloShowHiddenPosts.h"
 #import "ApolloShowHiddenPostsMerge.h"
@@ -168,6 +169,15 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
 
 %end
 
+void ApolloShowHiddenBuildIndexIfEnabled(void) {
+    if (!ApolloShowHiddenShowsInSubreddits() || ApolloWebJSONHasUsableSession()) return;
+    NSString *username = ApolloActiveAccountUsername();
+    id client = [ApolloClassRDKClient respondsToSelector:@selector(sharedClient)]
+        ? ((id (*)(id, SEL))objc_msgSend)(ApolloClassRDKClient, @selector(sharedClient)) : nil;
+    if (username.length == 0 || !client) return;
+    ApolloShowHiddenBuildIndex(client, username);
+}
+
 #pragma mark - ••• menu
 
 // The subreddit a feed's ••• sheet belongs to, when it is a single subreddit
@@ -205,6 +215,12 @@ static void ApolloShowHiddenMenuToggle(id actionController) {
 
 %ctor {
     %init;
+
+    // With the setting on, build the Hidden list index once Apollo has settled,
+    // so the first subreddit page doesn't wait for it.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ApolloShowHiddenBuildIndexIfEnabled();
+    });
 
     ApolloActionMenuSpec *spec = [ApolloActionMenuSpec new];
     spec.identifier = @"ShowHiddenPosts";

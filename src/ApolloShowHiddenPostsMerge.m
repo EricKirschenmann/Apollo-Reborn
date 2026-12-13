@@ -21,8 +21,8 @@ static NSUInteger const kApolloShowHiddenMaxPages = 10;          // Reddit stops
 static NSUInteger const kApolloShowHiddenMaxEntries = 1000;
 static NSUInteger const kApolloShowHiddenInfoBatch = 100;        // /api/info limit
 static NSTimeInterval const kApolloShowHiddenSyncInterval = 2 * 60;
-// Bumped when a saved index can't be trusted (v1 could mark a partial build complete).
-static NSInteger const kApolloShowHiddenIndexVersion = 2;
+// Bumped when a saved index can't be trusted (v1 and v2 could mark a partial or failed build complete).
+static NSInteger const kApolloShowHiddenIndexVersion = 3;
 static NSTimeInterval const kApolloShowHiddenRetryDelay = 60;
 
 typedef void (^ApolloShowHiddenListingCompletion)(NSArray *items, id nextPagination, NSError *error);
@@ -272,7 +272,7 @@ static void ApolloShowHiddenStep(ApolloShowHiddenIndex *index) {
                 }
                 index.oldestOnTail = newest;
                 index.tailAfter = next;
-                if (listEnded || index.headPages >= kApolloShowHiddenMaxPages) index.complete = YES;
+                index.complete = listEnded || index.headPages >= kApolloShowHiddenMaxPages;
             }
             if (reachedKnown || listEnded || index.headPages >= kApolloShowHiddenMaxPages || building) {
                 NSIndexSet *front = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, index.headNew.count)];
@@ -427,26 +427,39 @@ NSDate *ApolloShowHiddenOldestUnpinned(NSArray *items) {
     return oldest;
 }
 
-NSArray *ApolloShowHiddenMergePage(NSArray *items, NSArray *hiddenLinks, NSString *subreddit,
-                                   NSDate *newerThanOrNil, BOOL lastPage, NSDate **oldestOut, NSUInteger *addedOut) {
+// The value a feed orders its posts by: score for Top, creation time otherwise.
+static double ApolloShowHiddenSortKey(id link, BOOL byScore, BOOL *found) {
+    if (byScore) {
+        BOOL has = [link respondsToSelector:@selector(score)];
+        if (found) *found = has;
+        return has ? (double)((NSInteger (*)(id, SEL))objc_msgSend)(link, @selector(score)) : 0;
+    }
+    NSDate *created = ApolloShowHiddenCreated(link);
+    if (found) *found = created != nil;
+    return created.timeIntervalSince1970;
+}
+
+NSArray *ApolloShowHiddenMergePage(NSArray *items, NSArray *hiddenLinks, NSString *subreddit, BOOL byScore,
+                                   NSNumber *upperOrNil, BOOL lastPage, NSNumber **lowestOut, NSUInteger *addedOut) {
     if (addedOut) *addedOut = 0;
-    if (oldestOut) *oldestOut = nil;
+    if (lowestOut) *lowestOut = nil;
     if (![items isKindOfClass:NSArray.class]) return items;
 
     NSMutableSet<NSString *> *onPage = [NSMutableSet set];
-    NSDate *oldest = nil;
+    BOOL haveLowest = NO;
+    double lowest = 0;
     for (id item in items) {
         NSString *name = ApolloShowHiddenString(item, @selector(fullName));
         if (name) [onPage addObject:name];
         if (ApolloShowHiddenIsPinned(item)) continue;
-        NSDate *created = ApolloShowHiddenCreated(item);
-        if (created && (!oldest || [created compare:oldest] == NSOrderedAscending)) oldest = created;
+        BOOL found = NO;
+        double key = ApolloShowHiddenSortKey(item, byScore, &found);
+        if (found && (!haveLowest || key < lowest)) { lowest = key; haveLowest = YES; }
     }
-    if (oldestOut) *oldestOut = oldest;
+    if (lowestOut && haveLowest) *lowestOut = @(lowest);
     if (hiddenLinks.count == 0 || subreddit.length == 0) return items;
-    // A page of pinned posts only, or one RedditKit gave no dates: nothing to
-    // place hidden posts against.
-    if (!oldest && !lastPage) return items;
+    // A page of pinned posts only: nothing to place hidden posts against.
+    if (!haveLowest && !lastPage) return items;
 
     NSMutableArray *candidates = [NSMutableArray array];
     for (id link in hiddenLinks) {
@@ -454,23 +467,25 @@ NSArray *ApolloShowHiddenMergePage(NSArray *items, NSArray *hiddenLinks, NSStrin
         if (!linkSubreddit || [linkSubreddit caseInsensitiveCompare:subreddit] != NSOrderedSame) continue;
         NSString *name = ApolloShowHiddenString(link, @selector(fullName));
         if (!name || [onPage containsObject:name]) continue;
-        NSDate *created = ApolloShowHiddenCreated(link);
-        if (!created) continue;
-        if (newerThanOrNil && [created compare:newerThanOrNil] != NSOrderedAscending) continue;   // an earlier page's
-        if (!lastPage && oldest && [created compare:oldest] == NSOrderedAscending) continue;      // a later page's
+        BOOL found = NO;
+        double key = ApolloShowHiddenSortKey(link, byScore, &found);
+        if (!found) continue;
+        if (upperOrNil && key >= upperOrNil.doubleValue) continue;        // an earlier page's
+        if (!lastPage && haveLowest && key < lowest) continue;           // a later page's
         [candidates addObject:link];
     }
     if (candidates.count == 0) return items;
 
     NSMutableArray *merged = [items mutableCopy];
     for (id link in candidates) {
-        NSDate *created = ApolloShowHiddenCreated(link);
+        double key = ApolloShowHiddenSortKey(link, byScore, NULL);
         NSUInteger index = merged.count;
         for (NSUInteger i = 0; i < merged.count; i++) {
             id item = merged[i];
             if (ApolloShowHiddenIsPinned(item)) continue;
-            NSDate *itemCreated = ApolloShowHiddenCreated(item);
-            if (itemCreated && [itemCreated compare:created] == NSOrderedAscending) {
+            BOOL found = NO;
+            double itemKey = ApolloShowHiddenSortKey(item, byScore, &found);
+            if (found && itemKey < key) {
                 index = i;
                 break;
             }

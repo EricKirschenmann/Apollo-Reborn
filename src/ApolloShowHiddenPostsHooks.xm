@@ -74,6 +74,17 @@ static NSMutableDictionary<NSString *, NSNumber *> *ApolloShowHiddenPageBounds(v
     return bounds;
 }
 
+// The posts each feed (same key prefix) has been given from the Hidden list
+// since its first page, so no later page shows one twice: Hot and Best aren't
+// in date order, and Reddit can still return a just-hidden post on its own.
+// Main thread only.
+static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *ApolloShowHiddenShownNames(void) {
+    static NSMutableDictionary *shown;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shown = [NSMutableDictionary dictionary]; });
+    return shown;
+}
+
 static NSString *ApolloShowHiddenBoundKey(NSString *prefix, NSString *after) {
     return [NSString stringWithFormat:@"%@|%@", prefix, after];
 }
@@ -82,7 +93,7 @@ static NSString *ApolloShowHiddenBoundKey(NSString *prefix, NSString *after) {
 // listing hook: +sharedClient isn't signed in as the account (Reddit answers
 // it 403). Main thread only.
 static __weak id sApolloShowHiddenAccountClient;
-static BOOL sApolloShowHiddenBuiltThisLaunch;
+static BOOL sApolloShowHiddenBuiltThisLaunch;      // for the active account; cleared when another account's client shows up
 
 void ApolloShowHiddenBuildIndexIfEnabled(void) {
     if (!ApolloShowHiddenShowsInSubreddits() || ApolloWebJSONHasUsableSession()) return;
@@ -103,6 +114,8 @@ static void ApolloShowHiddenNoteClient(id client) {
     if (!username || ![username.lowercaseString isEqualToString:active.lowercaseString]) return;
     id strongClient = client;
     dispatch_async(dispatch_get_main_queue(), ^{
+        // Another account's client (an account switch): build that account's index too.
+        if (sApolloShowHiddenAccountClient != strongClient) sApolloShowHiddenBuiltThisLaunch = NO;
         sApolloShowHiddenAccountClient = strongClient;
         if (!sApolloShowHiddenBuiltThisLaunch) ApolloShowHiddenBuildIndexIfEnabled();
     });
@@ -140,6 +153,7 @@ static void ApolloShowHiddenNoteClient(id client) {
     }
     BOOL byScore = [sort isEqualToString:@"top"];
     NSDate *rangeStart = nil;
+    NSString *rangeName = @"";
     if (byScore) {
         id range = [parameters isKindOfClass:NSDictionary.class] ? ((NSDictionary *)parameters)[@"t"] : nil;
         if (!range && [pagination respondsToSelector:@selector(dictionaryValue)]) {
@@ -150,22 +164,19 @@ static void ApolloShowHiddenNoteClient(id client) {
                                                            @"month": @2678400, @"year": @31622400 };
         NSNumber *span = [range isKindOfClass:NSString.class] ? seconds[[range lowercaseString]] : nil;
         rangeStart = span ? [NSDate dateWithTimeIntervalSinceNow:-span.doubleValue] : nil;
+        if ([range isKindOfClass:NSString.class]) rangeName = [range lowercaseString];
     }
 
     NSString *after = [pagination respondsToSelector:@selector(after)] ? ((id (*)(id, SEL))objc_msgSend)(pagination, @selector(after)) : nil;
     if (![after isKindOfClass:NSString.class]) after = nil;
-    NSString *boundPrefix = [NSString stringWithFormat:@"%@|%@", subreddit.lowercaseString, sort];
-    NSNumber *upper = after.length > 0 ? ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(boundPrefix, after)] : nil;
-    if (after.length > 0 && !upper) {
-        ApolloLog(@"[ShowHidden] r/%@: no bound for the page after %@; adding nothing to it", subreddit, after);
-    }
+    NSString *boundPrefix = [NSString stringWithFormat:@"%@|%@|%@|%@", username.lowercaseString, subreddit.lowercaseString, sort, rangeName];
 
     // Hooked self is __unsafe_unretained; hold the client for the page's blocks.
     id strongClient = self;
     ApolloShowHiddenPageCompletion original = completion;
     NSString *loggedSubreddit = [subreddit copy];
     ApolloShowHiddenPageCompletion passed = ^(NSArray *items, id nextPagination, NSError *error) {
-        if (error || ![items isKindOfClass:NSArray.class] || (after.length > 0 && !upper)) {
+        if (error || ![items isKindOfClass:NSArray.class]) {
             original(items, nextPagination, error);
             return;
         }
@@ -173,34 +184,59 @@ static void ApolloShowHiddenNoteClient(id client) {
         NSString *nextAfter = [nextAfterValue isKindOfClass:NSString.class] ? nextAfterValue : nil;
         BOOL lastPage = nextAfter.length == 0;
 
-        // Wait for the Hidden list, but never hold the page up for long.
-        __block BOOL delivered = NO;
-        void (^deliver)(NSArray *) = ^(NSArray *hiddenLinks) {
-            if (delivered) return;
-            delivered = YES;
-            NSNumber *lowest = nil;
-            NSUInteger added = 0;
-            NSArray *merged = ApolloShowHiddenMergePage(items, hiddenLinks, loggedSubreddit, byScore, upper, lastPage, &lowest, &added);
-            if (nextAfter.length > 0 && lowest) ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(boundPrefix, nextAfter)] = lowest;
-            ApolloLog(@"[ShowHidden] r/%@: page of %lu posts, added %lu of %lu hidden in its range%@", loggedSubreddit,
-                      (unsigned long)items.count, (unsigned long)added, (unsigned long)hiddenLinks.count, lastPage ? @", last page" : @"");
-            original(merged, nextPagination, error);
-        };
-        // Which hidden posts this page could take, by creation time, and how far
-        // down the Hidden list that needs (see ApolloShowHiddenLinksForPage):
-        // by date, the window between this page's oldest post and the previous
-        // page's; on Top, everything made since the range began (all of it for
-        // "all"), placed by score.
-        NSDate *newerThan = nil;
-        NSDate *olderThan = nil;
-        if (byScore) {
-            olderThan = rangeStart;
-        } else {
-            newerThan = upper ? [NSDate dateWithTimeIntervalSince1970:upper.doubleValue] : nil;
-            olderThan = lastPage ? nil : ApolloShowHiddenOldestUnpinned(items);
-        }
-        NSDate *cutoff = olderThan;
         void (^start)(void) = ^{
+            NSNumber *upper = after.length > 0 ? ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(boundPrefix, after)] : nil;
+            if (after.length > 0 && !upper) {
+                ApolloLog(@"[ShowHidden] r/%@: no bound for the page after %@; adding nothing to it", loggedSubreddit, after);
+                original(items, nextPagination, error);
+                return;
+            }
+            // A first page starts the feed over.
+            if (after.length == 0) ApolloShowHiddenShownNames()[boundPrefix] = [NSMutableSet set];
+            else if (!ApolloShowHiddenShownNames()[boundPrefix]) ApolloShowHiddenShownNames()[boundPrefix] = [NSMutableSet set];
+
+            // Wait for the Hidden list, but never hold the page up for long.
+            __block BOOL delivered = NO;
+            void (^deliver)(NSArray *) = ^(NSArray *found) {
+                if (delivered) return;
+                delivered = YES;
+                // Leave out what an earlier page of this feed already got.
+                NSMutableSet<NSString *> *shown = ApolloShowHiddenShownNames()[boundPrefix];
+                NSMutableArray *hiddenLinks = [NSMutableArray array];
+                for (id link in found) {
+                    id name = ApolloSendObject(link, @selector(fullName));
+                    if (![name isKindOfClass:NSString.class] || ![shown containsObject:name]) [hiddenLinks addObject:link];
+                }
+                NSNumber *lowest = nil;
+                NSUInteger added = 0;
+                NSArray *merged = ApolloShowHiddenMergePage(items, hiddenLinks, loggedSubreddit, byScore, upper, lastPage, &lowest, &added);
+                // Every post the feed has so far, its own and the added ones.
+                for (id item in merged) {
+                    id name = ApolloSendObject(item, @selector(fullName));
+                    if ([name isKindOfClass:NSString.class]) [shown addObject:name];
+                }
+                // Hot and Best aren't in date order, so a page's oldest post can be
+                // newer than the page before's: the edge only ever moves down.
+                if (lowest && upper && upper.doubleValue < lowest.doubleValue) lowest = upper;
+                if (nextAfter.length > 0 && (lowest ?: upper)) ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(boundPrefix, nextAfter)] = lowest ?: upper;
+                ApolloLog(@"[ShowHidden] r/%@: page of %lu posts, added %lu of %lu hidden in its range%@", loggedSubreddit,
+                          (unsigned long)items.count, (unsigned long)added, (unsigned long)hiddenLinks.count, lastPage ? @", last page" : @"");
+                original(merged, nextPagination, error);
+            };
+            // Which hidden posts this page could take, by creation time, and how far
+            // down the Hidden list that needs (see ApolloShowHiddenLinksForPage):
+            // by date, the window between this page's oldest post and the previous
+            // page's; on Top, everything made since the range began (all of it for
+            // "all"), placed by score.
+            NSDate *newerThan = nil;
+            NSDate *olderThan = nil;
+            if (byScore) {
+                olderThan = rangeStart;
+            } else {
+                newerThan = upper ? [NSDate dateWithTimeIntervalSince1970:upper.doubleValue] : nil;
+                olderThan = lastPage ? nil : ApolloShowHiddenOldestUnpinned(items);
+            }
+            NSDate *cutoff = olderThan;
             ApolloShowHiddenLinksForPage(strongClient, username, loggedSubreddit, newerThan, olderThan, cutoff, deliver);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kApolloShowHiddenWaitSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!delivered) ApolloLog(@"[ShowHidden] r/%@: Hidden list still loading, showing the page without it", loggedSubreddit);

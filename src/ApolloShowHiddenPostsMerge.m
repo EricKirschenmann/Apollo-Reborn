@@ -97,6 +97,13 @@ static BOOL ApolloShowHiddenIsPinned(id link) {
     return ApolloShowHiddenSendBool(link, @selector(stickied)) || ApolloShowHiddenSendBool(link, @selector(isStickied));
 }
 
+// NO only when the link says it isn't hidden (the account unhid it since the index saw it).
+static BOOL ApolloShowHiddenStillHidden(id link) {
+    if ([link respondsToSelector:@selector(isHidden)]) return ApolloShowHiddenSendBool(link, @selector(isHidden));
+    if ([link respondsToSelector:@selector(hidden)]) return ApolloShowHiddenSendBool(link, @selector(hidden));
+    return YES;
+}
+
 static NSDictionary *ApolloShowHiddenEntryForLink(id link) {
     NSString *name = ApolloShowHiddenString(link, @selector(fullName));
     NSString *subreddit = ApolloShowHiddenString(link, @selector(subreddit));
@@ -383,9 +390,25 @@ void ApolloShowHiddenLinksForPage(id client, NSString *username, NSString *subre
         }
         ApolloShowHiddenFetchThings(client, names, ^{
             NSMutableArray *links = [NSMutableArray array];
+            // The index only learns of new hides. A post that was unhidden
+            // since shows up here as not hidden: drop it from the index.
+            NSMutableSet<NSString *> *unhidden = [NSMutableSet set];
             for (NSString *name in names) {
                 id link = ApolloShowHiddenLinkCache()[name];
-                if (link) [links addObject:link];
+                if (!link) continue;
+                if (ApolloShowHiddenStillHidden(link)) [links addObject:link];
+                else [unhidden addObject:name];
+            }
+            if (unhidden.count > 0) {
+                NSIndexSet *gone = [index.entries indexesOfObjectsPassingTest:^BOOL(NSDictionary *entry, NSUInteger i, BOOL *stop) {
+                    return [unhidden containsObject:entry[@"n"]];
+                }];
+                [index.entries removeObjectsAtIndexes:gone];
+                [index.names minusSet:unhidden];
+                [ApolloShowHiddenLinkCache() removeObjectsForKeys:unhidden.allObjects];
+                ApolloLog(@"[ShowHidden] index for u/%@: dropped %lu post(s) that are no longer hidden", index.username,
+                          (unsigned long)unhidden.count);
+                ApolloShowHiddenSaveIndex(index);
             }
             completion(links);
         });

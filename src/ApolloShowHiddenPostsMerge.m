@@ -21,6 +21,8 @@ static NSUInteger const kApolloShowHiddenMaxPages = 10;          // Reddit stops
 static NSUInteger const kApolloShowHiddenMaxEntries = 1000;
 static NSUInteger const kApolloShowHiddenInfoBatch = 100;        // /api/info limit
 static NSTimeInterval const kApolloShowHiddenSyncInterval = 2 * 60;
+// Bumped when a saved index can't be trusted (v1 could mark a partial build complete).
+static NSInteger const kApolloShowHiddenIndexVersion = 2;
 
 typedef void (^ApolloShowHiddenListingCompletion)(NSArray *items, id nextPagination, NSError *error);
 typedef void (^ApolloShowHiddenThingsCompletion)(NSArray *things, NSError *error);
@@ -48,6 +50,7 @@ typedef void (^ApolloShowHiddenThingsCompletion)(NSArray *things, NSError *error
 @property (nonatomic, strong) NSDate *syncedAt;
 @property (nonatomic) BOOL headSynced;                           // this sync round reached a known post
 @property (nonatomic) BOOL loading;
+@property (nonatomic) BOOL tailStalled;                          // building failed this launch; stop until relaunch
 @property (nonatomic) NSUInteger headPages;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *headNew;
 @property (nonatomic, strong) NSMutableArray<ApolloShowHiddenWaiter *> *waiters;
@@ -111,7 +114,7 @@ static NSURL *ApolloShowHiddenIndexURL(NSString *username) {
 }
 
 static void ApolloShowHiddenSaveIndex(ApolloShowHiddenIndex *index) {
-    NSDictionary *plist = @{ @"entries": [index.entries copy], @"complete": @(index.complete),
+    NSDictionary *plist = @{ @"v": @(kApolloShowHiddenIndexVersion), @"entries": [index.entries copy], @"complete": @(index.complete),
                              @"tailAfter": index.tailAfter ?: @"" };
     NSURL *url = ApolloShowHiddenIndexURL(index.username);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -131,6 +134,10 @@ static ApolloShowHiddenIndex *ApolloShowHiddenIndexFor(NSString *username) {
     index.waiters = [NSMutableArray array];
     NSData *data = [NSData dataWithContentsOfURL:ApolloShowHiddenIndexURL(username)];
     NSDictionary *plist = data ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL] : nil;
+    if ([plist isKindOfClass:NSDictionary.class] && [plist[@"v"] integerValue] != kApolloShowHiddenIndexVersion) {
+        ApolloLog(@"[ShowHidden] index for u/%@: saved index is from an older build, rebuilding", key);
+        plist = nil;
+    }
     if ([plist isKindOfClass:NSDictionary.class]) {
         for (id entry in [plist[@"entries"] isKindOfClass:NSArray.class] ? plist[@"entries"] : @[]) {
             if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"n"] isKindOfClass:NSString.class]) continue;
@@ -176,9 +183,13 @@ static void ApolloShowHiddenLoadPage(ApolloShowHiddenIndex *index, NSString *aft
 // enough. Hide order isn't post order, but for someone who hides what they
 // read the two stay close, so once a whole page was made before `cutoff` the
 // pages after it are taken to hold nothing newer.
+//
+// Pages don't wait for the check for new hides once there is an index: Reddit
+// still returns a post for a few minutes after it is hidden (show=all), and
+// the check runs in the background for the next page.
 static BOOL ApolloShowHiddenIndexCovers(ApolloShowHiddenIndex *index, NSDate *cutoff) {
-    if (!index.headSynced) return NO;
-    if (index.complete) return YES;
+    if (!index.headSynced && index.entries.count == 0) return NO;
+    if (index.complete || index.tailStalled) return YES;
     if (!cutoff || !index.oldestOnTail) return NO;
     return [index.oldestOnTail compare:cutoff] == NSOrderedAscending;
 }
@@ -194,7 +205,11 @@ static void ApolloShowHiddenPump(ApolloShowHiddenIndex *index) {
     for (ApolloShowHiddenWaiter *waiter in ready) waiter.ready();
     // Keep building the rest of a first index in the background: later pages,
     // Top and the next launch all want it.
-    if (!index.loading && (index.waiters.count > 0 || (index.headSynced && !index.complete))) ApolloShowHiddenStep(index);
+    if (index.loading || !index.client) return;
+    if (!index.headSynced || index.waiters.count > 0 || (!index.complete && !index.tailStalled)) {
+        if (index.headSynced && (index.complete || index.tailStalled)) return;   // nothing left to load
+        ApolloShowHiddenStep(index);
+    }
 }
 
 static void ApolloShowHiddenNoteLinks(NSArray *items) {
@@ -269,8 +284,10 @@ static void ApolloShowHiddenStep(ApolloShowHiddenIndex *index) {
     ApolloShowHiddenLoadPage(index, index.tailAfter, ^(NSArray *items, id nextPagination, NSError *error) {
         index.loading = NO;
         if (error || ![items isKindOfClass:NSArray.class]) {
-            ApolloLog(@"[ShowHidden] index for u/%@: building stopped (%@ %ld)", index.username, error.domain, (long)error.code);
-            index.complete = YES;   // try again from scratch next time the file is gone; keep what we have
+            // Keep what was built and carry on from the same place next launch.
+            ApolloLog(@"[ShowHidden] index for u/%@: building stopped at %lu posts (%@ %ld: %@)", index.username,
+                      (unsigned long)index.entries.count, error.domain, (long)error.code, error.localizedDescription);
+            index.tailStalled = YES;
             ApolloShowHiddenPump(index);
             return;
         }

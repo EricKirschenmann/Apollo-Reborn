@@ -144,17 +144,18 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
             NSUInteger added = 0;
             NSArray *merged = ApolloShowHiddenMergePage(items, hiddenLinks, loggedSubreddit, newerThan, lastPage, &oldest, &added);
             if (nextAfter.length > 0 && oldest) ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(loggedSubreddit, nextAfter)] = oldest;
-            ApolloLog(@"[ShowHidden] r/%@: page of %lu posts, added %lu from the Hidden list (%lu loaded)%@", loggedSubreddit,
+            ApolloLog(@"[ShowHidden] r/%@: page of %lu posts, added %lu of %lu hidden in its range%@", loggedSubreddit,
                       (unsigned long)items.count, (unsigned long)added, (unsigned long)hiddenLinks.count, lastPage ? @", last page" : @"");
             original(merged, nextPagination, error);
         };
         // How far down the Hidden list this page needs to look (see
-        // ApolloShowHiddenLoadHiddenLinks): to its oldest post, or for Top and
+        // ApolloShowHiddenLinksForPage): to its oldest post, or for Top and
         // Controversial to the start of their time range, all of it for "all".
         NSDate *cutoff = lastPage ? nil : ApolloShowHiddenOldestUnpinned(items);
         if (rangedSort) cutoff = rangeStart;
         void (^start)(void) = ^{
-            ApolloShowHiddenLoadHiddenLinks(strongClient, username, cutoff, deliver);
+            NSDate *olderThan = lastPage ? nil : ApolloShowHiddenOldestUnpinned(items);
+            ApolloShowHiddenLinksForPage(strongClient, username, loggedSubreddit, newerThan, olderThan, cutoff, deliver);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kApolloShowHiddenWaitSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!delivered) ApolloLog(@"[ShowHidden] r/%@: Hidden list still loading, showing the page without it", loggedSubreddit);
                 deliver(@[]);
@@ -191,7 +192,7 @@ static void ApolloShowHiddenMenuToggle(id actionController) {
 
     BOOL show = !ApolloShowHiddenListingEnabled(subreddit);
     ApolloShowHiddenSetChoiceForSubreddit(subreddit, show, [NSUserDefaults standardUserDefaults]);
-    // Turning it on loads the Hidden list again, with any hides since.
+    // Turning it on checks the Hidden list for hides since the last check.
     if (show) ApolloShowHiddenForgetHiddenLinks();
     ApolloLog(@"[ShowHidden] r/%@: hidden posts %@ from the ••• menu%@", subreddit, show ? @"shown" : @"hidden",
               ApolloShowHiddenRemembersChoices() ? @" (saved)" : @"");

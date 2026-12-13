@@ -13,17 +13,18 @@ extern "C" {
 
 typedef void (^ApolloShowHiddenLinksCompletion)(NSArray *links);
 
-// The posts `username` has hidden (RDKLink objects) loaded so far, through
-// `client`, 100 at a time and at most 10 pages. Loads until a whole page of the
-// list was made before `cutoff` (nil: the whole list, for Top and a feed's last
-// page), since later pages are taken to be older still. Kept for 10 minutes
-// per account and extended as later callers need more. `completion` runs on
-// the main queue, with what could be loaded. Main thread only.
-void ApolloShowHiddenLoadHiddenLinks(id client, NSString *username, NSDate *_Nullable cutoff,
-                                     ApolloShowHiddenLinksCompletion completion);
+// The posts `username` has hidden in `subreddit` that were made before
+// `newerThan` (nil: any) and not before `olderThan` (nil: any), as RDKLink
+// objects, through `client`. Waits until the account's Hidden list index is up
+// to date at the top and, while it is still being built, reaches `cutoff`
+// (nil: the whole list). See ApolloShowHiddenPostsMerge.m. `completion` runs
+// on the main queue. Main thread only.
+void ApolloShowHiddenLinksForPage(id client, NSString *username, NSString *subreddit, NSDate *_Nullable newerThan,
+                                  NSDate *_Nullable olderThan, NSDate *_Nullable cutoff,
+                                  ApolloShowHiddenLinksCompletion completion);
 
-// Forgets the loaded list for every account, so the next page loads it again
-// (after a hide or unhide). Main thread only.
+// Makes the next page check the top of the Hidden list for new hides, without
+// waiting out the usual 2 minutes. Main thread only.
 void ApolloShowHiddenForgetHiddenLinks(void);
 
 // The creation date of the oldest unpinned post in `items`, or nil.

@@ -58,17 +58,18 @@ static BOOL ApolloShowHiddenListingEnabledForClient(id client, NSString *subredd
 - (id)listingTaskWithPath:(NSString *)path parameters:(id)parameters pagination:(id)pagination completion:(id)completion {
     NSString *subreddit = ApolloShowHiddenSubredditForListingPath(path);
     if (!subreddit) return %orig;
-    if (!ApolloShowHiddenListingEnabledForClient(self, subreddit)) {
+    BOOL showAll = ApolloShowHiddenListingEnabledForClient(self, subreddit);
+    if (showAll) {
+        ApolloLog(@"[ShowHidden] r/%@: listing includes hidden posts (path %@)", subreddit, path);
+    } else {
         ApolloLog(@"[ShowHidden] r/%@: hidden posts not requested (path %@, setting %d, web session %d)", subreddit, path,
                   ApolloShowHiddenEnabledForSubreddit(subreddit, [NSUserDefaults standardUserDefaults]),
                   ApolloWebJSONHasUsableSession());
-        return %orig;
     }
-    ApolloLog(@"[ShowHidden] r/%@: listing includes hidden posts (path %@)", subreddit, path);
 
-    // Diagnostics: how many of the posts Reddit sends back are marked hidden.
-    // None on a page that should have some means Reddit ignored show=all;
-    // some here but none in the feed means Apollo drops them after loading.
+    // Diagnostics: every post on each page Reddit sends back, with its hidden
+    // flag. A post hidden on Reddit that is missing here means Reddit left it
+    // out; one that is here but not in the feed means Apollo drops it.
     typedef void (^ApolloShowHiddenPageCompletion)(NSArray *items, id nextPagination, NSError *error);
     ApolloShowHiddenPageCompletion original = completion;
     ApolloShowHiddenPageCompletion passed = original;
@@ -77,22 +78,32 @@ static BOOL ApolloShowHiddenListingEnabledForClient(id client, NSString *subredd
         passed = ^(NSArray *items, id nextPagination, NSError *error) {
             NSUInteger hidden = 0;
             NSUInteger links = 0;
+            NSMutableArray<NSString *> *rows = [NSMutableArray array];
             if ([items isKindOfClass:NSArray.class]) {
                 for (id item in items) {
                     SEL getter = [item respondsToSelector:@selector(hidden)] ? @selector(hidden)
                         : ([item respondsToSelector:@selector(isHidden)] ? @selector(isHidden) : NULL);
                     if (!getter) continue;
                     links++;
-                    if (((BOOL (*)(id, SEL))objc_msgSend)(item, getter)) hidden++;
+                    BOOL isHidden = ((BOOL (*)(id, SEL))objc_msgSend)(item, getter);
+                    if (isHidden) hidden++;
+                    NSString *title = [item respondsToSelector:@selector(title)] ? ((id (*)(id, SEL))objc_msgSend)(item, @selector(title)) : nil;
+                    NSString *name = [item respondsToSelector:@selector(fullName)] ? ((id (*)(id, SEL))objc_msgSend)(item, @selector(fullName)) : nil;
+                    if (![title isKindOfClass:NSString.class]) title = @"?";
+                    if (title.length > 40) title = [[title substringToIndex:40] stringByAppendingString:@"…"];
+                    [rows addObject:[NSString stringWithFormat:@"%@%@ \"%@\"", isHidden ? @"[H] " : @"",
+                                     [name isKindOfClass:NSString.class] ? name : @"?", title]];
                 }
             }
-            ApolloLog(@"[ShowHidden] r/%@: page came back with %lu items, %lu posts, %lu marked hidden%@", loggedSubreddit,
-                      (unsigned long)items.count, (unsigned long)links, (unsigned long)hidden,
+            ApolloLog(@"[ShowHidden] r/%@ (show=all %d): page came back with %lu items, %lu posts, %lu marked hidden%@", loggedSubreddit,
+                      showAll, (unsigned long)items.count, (unsigned long)links, (unsigned long)hidden,
                       error ? [NSString stringWithFormat:@", error %@ %ld", error.domain, (long)error.code] : @"");
+            for (NSString *row in rows) ApolloLog(@"[ShowHidden]   %@", row);
             original(items, nextPagination, error);
         };
     }
-    id task = %orig(path, ApolloShowHiddenListingParameters(parameters), pagination, passed);
+    id task = showAll ? %orig(path, ApolloShowHiddenListingParameters(parameters), pagination, passed)
+                      : %orig(path, parameters, pagination, passed);
     if ([task isKindOfClass:NSURLSessionTask.class]) {
         NSURL *url = ((NSURLSessionTask *)task).originalRequest.URL;
         ApolloLog(@"[ShowHidden] r/%@: request %@ %@?%@", subreddit, url.host, url.path, url.query ?: @"");

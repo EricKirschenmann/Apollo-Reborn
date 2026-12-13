@@ -77,12 +77,43 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
     return [NSString stringWithFormat:@"%@|%@", subreddit.lowercaseString, after];
 }
 
+// The RDKClient the active account's listings go out on, noted from the
+// listing hook: +sharedClient isn't signed in as the account (Reddit answers
+// it 403). Main thread only.
+static __weak id sApolloShowHiddenAccountClient;
+static BOOL sApolloShowHiddenBuiltThisLaunch;
+
+void ApolloShowHiddenBuildIndexIfEnabled(void) {
+    if (!ApolloShowHiddenShowsInSubreddits() || ApolloWebJSONHasUsableSession()) return;
+    NSString *username = ApolloActiveAccountUsername();
+    id client = sApolloShowHiddenAccountClient;
+    if (username.length == 0 || !client) return;
+    if (![[ApolloShowHiddenClientUsername(client) lowercaseString] isEqualToString:username.lowercaseString]) return;
+    sApolloShowHiddenBuiltThisLaunch = YES;
+    ApolloShowHiddenBuildIndex(client, username);
+}
+
+// Notes the active account's client from any listing, and the first time this
+// launch, builds the index in the background (Home loads first, so it's ready
+// by the time a subreddit opens).
+static void ApolloShowHiddenNoteClient(id client) {
+    NSString *username = ApolloShowHiddenClientUsername(client);
+    NSString *active = ApolloActiveAccountUsername();
+    if (!username || ![username.lowercaseString isEqualToString:active.lowercaseString]) return;
+    id strongClient = client;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sApolloShowHiddenAccountClient = strongClient;
+        if (!sApolloShowHiddenBuiltThisLaunch) ApolloShowHiddenBuildIndexIfEnabled();
+    });
+}
+
 // ApolloListEmptyState.xm hooks the same method and sends a Random feed's
 // r/random to a subreddit it picks. Keep this file after it in the Makefile:
 // this hook then runs first and sees r/random, which gets no show=all.
 %hook RDKClient
 
 - (id)listingTaskWithPath:(NSString *)path parameters:(id)parameters pagination:(id)pagination completion:(id)completion {
+    if (!sApolloShowHiddenBuiltThisLaunch || sApolloShowHiddenAccountClient != self) ApolloShowHiddenNoteClient(self);
     NSString *subreddit = ApolloShowHiddenSubredditForListingPath(path);
     if (!subreddit) return %orig;
     if (!ApolloShowHiddenListingEnabledForClient(self, subreddit)) {
@@ -169,15 +200,6 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
 
 %end
 
-void ApolloShowHiddenBuildIndexIfEnabled(void) {
-    if (!ApolloShowHiddenShowsInSubreddits() || ApolloWebJSONHasUsableSession()) return;
-    NSString *username = ApolloActiveAccountUsername();
-    id client = [ApolloClassRDKClient respondsToSelector:@selector(sharedClient)]
-        ? ((id (*)(id, SEL))objc_msgSend)(ApolloClassRDKClient, @selector(sharedClient)) : nil;
-    if (username.length == 0 || !client) return;
-    ApolloShowHiddenBuildIndex(client, username);
-}
-
 #pragma mark - ••• menu
 
 // The subreddit a feed's ••• sheet belongs to, when it is a single subreddit
@@ -215,12 +237,6 @@ static void ApolloShowHiddenMenuToggle(id actionController) {
 
 %ctor {
     %init;
-
-    // With the setting on, build the Hidden list index once Apollo has settled,
-    // so the first subreddit page doesn't wait for it.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        ApolloShowHiddenBuildIndexIfEnabled();
-    });
 
     ApolloActionMenuSpec *spec = [ApolloActionMenuSpec new];
     spec.identifier = @"ShowHiddenPosts";

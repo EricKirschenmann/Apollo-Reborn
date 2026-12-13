@@ -20,6 +20,7 @@
 #import "ApolloActionMenuLayout.h"
 #import "ApolloCommon.h"
 #import "ApolloShowHiddenPosts.h"
+#import "ApolloShowHiddenPostsMerge.h"
 #import "ApolloSwiftRuntime.h"
 #import "ApolloWebJSON.h"
 #import "ApolloWebSessionStore.h"
@@ -50,6 +51,31 @@ static BOOL ApolloShowHiddenListingEnabledForClient(id client, NSString *subredd
     return ApolloShowHiddenEnabledForSubreddit(subreddit, [NSUserDefaults standardUserDefaults]);
 }
 
+typedef void (^ApolloShowHiddenPageCompletion)(NSArray *items, id nextPagination, NSError *error);
+
+// How long a page waits for the Hidden list before it shows without it.
+static const double kApolloShowHiddenWaitSeconds = 8.0;
+
+static NSString *ApolloShowHiddenClientUsername(id client) {
+    id user = [client respondsToSelector:@selector(currentUser)] ? ((id (*)(id, SEL))objc_msgSend)(client, @selector(currentUser)) : nil;
+    id username = [user respondsToSelector:@selector(username)] ? ((id (*)(id, SEL))objc_msgSend)(user, @selector(username)) : nil;
+    return [username isKindOfClass:NSString.class] && [username length] > 0 ? username : nil;
+}
+
+// A page's oldest unpinned post date, keyed by the subreddit and the `after`
+// cursor that asks for the page following it: the newer edge of that next
+// page's share of the Hidden list. Main thread only.
+static NSMutableDictionary<NSString *, NSDate *> *ApolloShowHiddenPageBounds(void) {
+    static NSMutableDictionary *bounds;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ bounds = [NSMutableDictionary dictionary]; });
+    return bounds;
+}
+
+static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) {
+    return [NSString stringWithFormat:@"%@|%@", subreddit.lowercaseString, after];
+}
+
 // ApolloListEmptyState.xm hooks the same method and sends a Random feed's
 // r/random to a subreddit it picks. Keep this file after it in the Makefile:
 // this hook then runs first and sees r/random, which gets no show=all.
@@ -57,9 +83,64 @@ static BOOL ApolloShowHiddenListingEnabledForClient(id client, NSString *subredd
 
 - (id)listingTaskWithPath:(NSString *)path parameters:(id)parameters pagination:(id)pagination completion:(id)completion {
     NSString *subreddit = ApolloShowHiddenSubredditForListingPath(path);
-    if (!ApolloShowHiddenListingEnabledForClient(self, subreddit)) return %orig;
-    ApolloLog(@"[ShowHidden] r/%@: listing includes hidden posts", subreddit);
-    return %orig(path, ApolloShowHiddenListingParameters(parameters), pagination, completion);
+    if (!subreddit) return %orig;
+    if (!ApolloShowHiddenListingEnabledForClient(self, subreddit)) {
+        ApolloLog(@"[ShowHidden] r/%@: hidden posts not requested (path %@)", subreddit, path);
+        return %orig;
+    }
+    NSString *username = ApolloShowHiddenClientUsername(self) ?: ApolloActiveAccountUsername();
+    ApolloLog(@"[ShowHidden] r/%@: listing includes hidden posts (path %@, u/%@)", subreddit, path, username);
+    if (!completion || username.length == 0) {
+        return %orig(path, ApolloShowHiddenListingParameters(parameters), pagination, completion);
+    }
+
+    // Reddit drops hidden posts from listings a few minutes after the hide,
+    // show=all or not, so each page also gets this subreddit's posts from the
+    // account's Hidden list (ApolloShowHiddenPostsMerge.m). show=all stays: it
+    // still covers the minutes right after a hide and "hide posts I voted on".
+    NSString *after = [pagination respondsToSelector:@selector(after)] ? ((id (*)(id, SEL))objc_msgSend)(pagination, @selector(after)) : nil;
+    if (![after isKindOfClass:NSString.class]) after = nil;
+    NSDate *newerThan = after.length > 0 ? ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(subreddit, after)] : nil;
+    if (after.length > 0 && !newerThan) {
+        ApolloLog(@"[ShowHidden] r/%@: no bound for the page after %@; adding nothing to it", subreddit, after);
+    }
+
+    // Hooked self is __unsafe_unretained; hold the client for the page's blocks.
+    id strongClient = self;
+    ApolloShowHiddenPageCompletion original = completion;
+    NSString *loggedSubreddit = [subreddit copy];
+    ApolloShowHiddenPageCompletion passed = ^(NSArray *items, id nextPagination, NSError *error) {
+        if (error || ![items isKindOfClass:NSArray.class] || (after.length > 0 && !newerThan)) {
+            original(items, nextPagination, error);
+            return;
+        }
+        id nextAfterValue = [nextPagination respondsToSelector:@selector(after)] ? ((id (*)(id, SEL))objc_msgSend)(nextPagination, @selector(after)) : nil;
+        NSString *nextAfter = [nextAfterValue isKindOfClass:NSString.class] ? nextAfterValue : nil;
+        BOOL lastPage = nextAfter.length == 0;
+
+        // Wait for the Hidden list, but never hold the page up for long.
+        __block BOOL delivered = NO;
+        void (^deliver)(NSArray *) = ^(NSArray *hiddenLinks) {
+            if (delivered) return;
+            delivered = YES;
+            NSDate *oldest = nil;
+            NSUInteger added = 0;
+            NSArray *merged = ApolloShowHiddenMergePage(items, hiddenLinks, loggedSubreddit, newerThan, lastPage, &oldest, &added);
+            if (nextAfter.length > 0 && oldest) ApolloShowHiddenPageBounds()[ApolloShowHiddenBoundKey(loggedSubreddit, nextAfter)] = oldest;
+            ApolloLog(@"[ShowHidden] r/%@: page of %lu posts, added %lu from the Hidden list (%lu loaded)%@", loggedSubreddit,
+                      (unsigned long)items.count, (unsigned long)added, (unsigned long)hiddenLinks.count, lastPage ? @", last page" : @"");
+            original(merged, nextPagination, error);
+        };
+        void (^start)(void) = ^{
+            ApolloShowHiddenLoadHiddenLinks(strongClient, username, deliver);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kApolloShowHiddenWaitSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!delivered) ApolloLog(@"[ShowHidden] r/%@: Hidden list still loading, showing the page without it", loggedSubreddit);
+                deliver(@[]);
+            });
+        };
+        if ([NSThread isMainThread]) start(); else dispatch_async(dispatch_get_main_queue(), start);
+    };
+    return %orig(path, ApolloShowHiddenListingParameters(parameters), pagination, passed);
 }
 
 %end
@@ -88,6 +169,8 @@ static void ApolloShowHiddenMenuToggle(id actionController) {
 
     BOOL show = !ApolloShowHiddenListingEnabled(subreddit);
     ApolloShowHiddenSetChoiceForSubreddit(subreddit, show, [NSUserDefaults standardUserDefaults]);
+    // Turning it on loads the Hidden list again, with any hides since.
+    if (show) ApolloShowHiddenForgetHiddenLinks();
     ApolloLog(@"[ShowHidden] r/%@: hidden posts %@ from the ••• menu%@", subreddit, show ? @"shown" : @"hidden",
               ApolloShowHiddenRemembersChoices() ? @" (saved)" : @"");
 

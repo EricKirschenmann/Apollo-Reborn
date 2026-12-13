@@ -105,6 +105,23 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
         ApolloLog(@"[ShowHidden] r/%@: no bound for the page after %@; adding nothing to it", subreddit, after);
     }
 
+    // Top and Controversial rank by score within a time range ("t"), so the
+    // Hidden list can't stop at this page's oldest post.
+    NSString *sort = [path.lastPathComponent stringByDeletingPathExtension].lowercaseString;
+    BOOL rangedSort = [sort isEqualToString:@"top"] || [sort isEqualToString:@"controversial"];
+    NSDate *rangeStart = nil;
+    if (rangedSort) {
+        id range = [parameters isKindOfClass:NSDictionary.class] ? ((NSDictionary *)parameters)[@"t"] : nil;
+        if (!range && [pagination respondsToSelector:@selector(dictionaryValue)]) {
+            id values = ((id (*)(id, SEL))objc_msgSend)(pagination, @selector(dictionaryValue));
+            range = [values isKindOfClass:NSDictionary.class] ? values[@"t"] : nil;
+        }
+        NSDictionary<NSString *, NSNumber *> *seconds = @{ @"hour": @3600, @"day": @86400, @"week": @604800,
+                                                           @"month": @2678400, @"year": @31622400 };
+        NSNumber *span = [range isKindOfClass:NSString.class] ? seconds[[range lowercaseString]] : nil;
+        rangeStart = span ? [NSDate dateWithTimeIntervalSinceNow:-span.doubleValue] : nil;
+    }
+
     // Hooked self is __unsafe_unretained; hold the client for the page's blocks.
     id strongClient = self;
     ApolloShowHiddenPageCompletion original = completion;
@@ -131,8 +148,13 @@ static NSString *ApolloShowHiddenBoundKey(NSString *subreddit, NSString *after) 
                       (unsigned long)items.count, (unsigned long)added, (unsigned long)hiddenLinks.count, lastPage ? @", last page" : @"");
             original(merged, nextPagination, error);
         };
+        // How far down the Hidden list this page needs to look (see
+        // ApolloShowHiddenLoadHiddenLinks): to its oldest post, or for Top and
+        // Controversial to the start of their time range, all of it for "all".
+        NSDate *cutoff = lastPage ? nil : ApolloShowHiddenOldestUnpinned(items);
+        if (rangedSort) cutoff = rangeStart;
         void (^start)(void) = ^{
-            ApolloShowHiddenLoadHiddenLinks(strongClient, username, deliver);
+            ApolloShowHiddenLoadHiddenLinks(strongClient, username, cutoff, deliver);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kApolloShowHiddenWaitSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!delivered) ApolloLog(@"[ShowHidden] r/%@: Hidden list still loading, showing the page without it", loggedSubreddit);
                 deliver(@[]);

@@ -14,10 +14,26 @@ static NSTimeInterval const kApolloShowHiddenListLifetime = 10 * 60;
 
 typedef void (^ApolloShowHiddenListingCompletion)(NSArray *items, id nextPagination, NSError *error);
 
+@interface ApolloShowHiddenWaiter : NSObject
+@property (nonatomic, strong) NSDate *cutoff;                    // nil: wants the whole list
+@property (nonatomic, copy) ApolloShowHiddenLinksCompletion completion;
+@end
+
+@implementation ApolloShowHiddenWaiter
+@end
+
+// One account's Hidden list, loaded a page at a time as far as callers need.
 @interface ApolloShowHiddenListEntry : NSObject
-@property (nonatomic, copy) NSArray *links;
-@property (nonatomic, strong) NSDate *loadedAt;
-@property (nonatomic, strong) NSMutableArray<ApolloShowHiddenLinksCompletion> *waiting;   // non-nil while loading
+@property (nonatomic, strong) NSMutableArray *links;
+@property (nonatomic, copy) NSString *after;                     // cursor for the next page
+@property (nonatomic) NSUInteger pages;
+@property (nonatomic) BOOL complete;                             // no more pages, or a page failed
+@property (nonatomic) BOOL loading;
+@property (nonatomic, strong) NSDate *newestOnLastPage;          // newest post created on the last page loaded
+@property (nonatomic, strong) NSDate *startedAt;
+@property (nonatomic, strong) NSMutableArray<ApolloShowHiddenWaiter *> *waiters;
+@property (nonatomic, weak) id client;
+@property (nonatomic, copy) NSString *username;
 @end
 
 @implementation ApolloShowHiddenListEntry
@@ -52,57 +68,87 @@ static BOOL ApolloShowHiddenIsPinned(id link) {
     return ApolloShowHiddenSendBool(link, @selector(stickied)) || ApolloShowHiddenSendBool(link, @selector(isStickied));
 }
 
-static void ApolloShowHiddenFinishLoad(NSString *key, NSArray *links) {
-    ApolloShowHiddenListEntry *entry = ApolloShowHiddenLists()[key];
-    NSArray<ApolloShowHiddenLinksCompletion> *waiting = [entry.waiting copy] ?: @[];
-    entry.links = links;
-    entry.loadedAt = [NSDate date];
-    entry.waiting = nil;
-    ApolloLog(@"[ShowHidden] hidden list for u/%@: %lu posts", key, (unsigned long)links.count);
-    for (ApolloShowHiddenLinksCompletion completion in waiting) completion(links);
+// The list is in hide order, newest hide first, and a post is hidden after it
+// is made. Hide order isn't post order, but for someone who hides what they
+// read the two stay close, so once a whole page was made before `cutoff`, the
+// pages after it are taken to hold nothing newer. A post made long ago and
+// hidden recently, beyond that page, is missed.
+static BOOL ApolloShowHiddenEntryCovers(ApolloShowHiddenListEntry *entry, NSDate *cutoff) {
+    if (entry.complete) return YES;
+    if (!cutoff || !entry.newestOnLastPage) return NO;
+    return [entry.newestOnLastPage compare:cutoff] == NSOrderedAscending;
 }
 
-static void ApolloShowHiddenLoadPage(id client, NSString *username, NSString *key, NSString *after,
-                                     NSUInteger pageIndex, NSMutableArray *collected) {
+static void ApolloShowHiddenLoadNextPage(ApolloShowHiddenListEntry *entry);
+
+static void ApolloShowHiddenPump(ApolloShowHiddenListEntry *entry) {
+    NSArray *links = [entry.links copy];
+    NSMutableArray<ApolloShowHiddenWaiter *> *ready = [NSMutableArray array];
+    for (ApolloShowHiddenWaiter *waiter in entry.waiters) {
+        if (ApolloShowHiddenEntryCovers(entry, waiter.cutoff)) [ready addObject:waiter];
+    }
+    [entry.waiters removeObjectsInArray:ready];
+    for (ApolloShowHiddenWaiter *waiter in ready) waiter.completion(links);
+    if (entry.waiters.count > 0 && !entry.loading) ApolloShowHiddenLoadNextPage(entry);
+}
+
+static void ApolloShowHiddenFinishAll(ApolloShowHiddenListEntry *entry, NSString *why) {
+    entry.complete = YES;
+    ApolloLog(@"[ShowHidden] hidden list for u/%@: %lu posts in %lu page(s), done (%@)", entry.username,
+              (unsigned long)entry.links.count, (unsigned long)entry.pages, why);
+    ApolloShowHiddenPump(entry);
+}
+
+static void ApolloShowHiddenLoadNextPage(ApolloShowHiddenListEntry *entry) {
     SEL listing = @selector(listingTaskWithPath:parameters:pagination:completion:);
+    id client = entry.client;
     id pagination = [ApolloClassRDKPagination respondsToSelector:@selector(paginationWithLimit:)]
         ? ((id (*)(id, SEL, unsigned long long))objc_msgSend)(ApolloClassRDKPagination, @selector(paginationWithLimit:), kApolloShowHiddenPageSize)
         : nil;
     if (!pagination || ![client respondsToSelector:listing]) {
-        ApolloLog(@"[ShowHidden] hidden list for u/%@: can't page (pagination %d, listing %d)", key,
-                  pagination != nil, [client respondsToSelector:listing]);
-        ApolloShowHiddenFinishLoad(key, [collected copy]);
+        ApolloShowHiddenFinishAll(entry, @"can't load a page");
         return;
     }
-    if (after.length > 0 && [pagination respondsToSelector:@selector(setAfter:)]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(pagination, @selector(setAfter:), after);
+    if (entry.after.length > 0 && [pagination respondsToSelector:@selector(setAfter:)]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(pagination, @selector(setAfter:), entry.after);
     }
 
-    NSString *path = [NSString stringWithFormat:@"user/%@/hidden.json", username];
+    entry.loading = YES;
+    NSString *path = [NSString stringWithFormat:@"user/%@/hidden.json", entry.username];
     ApolloShowHiddenListingCompletion completion = ^(NSArray *items, id nextPagination, NSError *error) {
         void (^handle)(void) = ^{
+            entry.loading = NO;
+            entry.pages++;
             if (error || ![items isKindOfClass:NSArray.class]) {
-                ApolloLog(@"[ShowHidden] hidden list for u/%@: page %lu failed (%@ %ld)", key, (unsigned long)pageIndex + 1,
-                          error.domain, (long)error.code);
-                ApolloShowHiddenFinishLoad(key, [collected copy]);
+                ApolloShowHiddenFinishAll(entry, [NSString stringWithFormat:@"page %lu failed: %@ %ld",
+                                                  (unsigned long)entry.pages, error.domain, (long)error.code]);
                 return;
             }
+            NSDate *newest = nil;
             for (id item in items) {
-                if (!ApolloClassRDKLink || [item isKindOfClass:ApolloClassRDKLink]) [collected addObject:item];
+                if (ApolloClassRDKLink && ![item isKindOfClass:ApolloClassRDKLink]) continue;
+                [entry.links addObject:item];
+                NSDate *created = ApolloShowHiddenCreated(item);
+                if (created && (!newest || [created compare:newest] == NSOrderedDescending)) newest = created;
             }
-            NSString *next = ApolloShowHiddenString(nextPagination, @selector(after));
-            if (next.length == 0 || items.count == 0 || pageIndex + 1 >= kApolloShowHiddenMaxPages) {
-                ApolloShowHiddenFinishLoad(key, [collected copy]);
-                return;
+            entry.newestOnLastPage = newest;
+            entry.after = ApolloShowHiddenString(nextPagination, @selector(after));
+            ApolloLog(@"[ShowHidden] hidden list for u/%@: page %lu, %lu posts, newest made %@", entry.username,
+                      (unsigned long)entry.pages, (unsigned long)items.count, newest);
+            if (entry.after.length == 0 || items.count == 0) {
+                ApolloShowHiddenFinishAll(entry, @"end of list");
+            } else if (entry.pages >= kApolloShowHiddenMaxPages) {
+                ApolloShowHiddenFinishAll(entry, @"page limit");
+            } else {
+                ApolloShowHiddenPump(entry);
             }
-            ApolloShowHiddenLoadPage(client, username, key, next, pageIndex + 1, collected);
         };
         if ([NSThread isMainThread]) handle(); else dispatch_async(dispatch_get_main_queue(), handle);
     };
     ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(client, listing, path, @{}, pagination, completion);
 }
 
-void ApolloShowHiddenLoadHiddenLinks(id client, NSString *username, ApolloShowHiddenLinksCompletion completion) {
+void ApolloShowHiddenLoadHiddenLinks(id client, NSString *username, NSDate *cutoff, ApolloShowHiddenLinksCompletion completion) {
     NSString *key = username.lowercaseString;
     if (key.length == 0 || !client) {
         completion(@[]);
@@ -110,28 +156,42 @@ void ApolloShowHiddenLoadHiddenLinks(id client, NSString *username, ApolloShowHi
     }
     NSMutableDictionary<NSString *, ApolloShowHiddenListEntry *> *lists = ApolloShowHiddenLists();
     ApolloShowHiddenListEntry *entry = lists[key];
-    if (entry.waiting) {
-        [entry.waiting addObject:[completion copy]];
-        return;
-    }
-    if (entry.loadedAt && -[entry.loadedAt timeIntervalSinceNow] < kApolloShowHiddenListLifetime) {
-        completion(entry.links ?: @[]);
-        return;
-    }
-    if (!entry) {
+    BOOL stale = entry.startedAt && -[entry.startedAt timeIntervalSinceNow] >= kApolloShowHiddenListLifetime;
+    if (!entry || (stale && !entry.loading)) {
         entry = [ApolloShowHiddenListEntry new];
+        entry.links = [NSMutableArray array];
+        entry.waiters = [NSMutableArray array];
+        entry.username = username;
+        entry.startedAt = [NSDate date];
         lists[key] = entry;
+        ApolloLog(@"[ShowHidden] starting hidden list for u/%@", key);
     }
-    entry.waiting = [NSMutableArray arrayWithObject:[completion copy]];
-    ApolloLog(@"[ShowHidden] loading hidden list for u/%@", key);
-    ApolloShowHiddenLoadPage(client, username, key, nil, 0, [NSMutableArray array]);
+    entry.client = client;
+    ApolloShowHiddenWaiter *waiter = [ApolloShowHiddenWaiter new];
+    waiter.cutoff = cutoff;
+    waiter.completion = completion;
+    [entry.waiters addObject:waiter];
+    ApolloShowHiddenPump(entry);
 }
 
 void ApolloShowHiddenForgetHiddenLinks(void) {
-    for (ApolloShowHiddenListEntry *entry in ApolloShowHiddenLists().allValues) {
-        // A load still running finishes for its callers; it just isn't reused.
-        entry.loadedAt = nil;
+    NSMutableDictionary<NSString *, ApolloShowHiddenListEntry *> *lists = ApolloShowHiddenLists();
+    for (NSString *key in lists.allKeys) {
+        // A load still running finishes for the pages that wait on it.
+        if (!lists[key].loading) [lists removeObjectForKey:key];
+        else lists[key].startedAt = [NSDate distantPast];
     }
+}
+
+NSDate *ApolloShowHiddenOldestUnpinned(NSArray *items) {
+    NSDate *oldest = nil;
+    if (![items isKindOfClass:NSArray.class]) return nil;
+    for (id item in items) {
+        if (ApolloShowHiddenIsPinned(item)) continue;
+        NSDate *created = ApolloShowHiddenCreated(item);
+        if (created && (!oldest || [created compare:oldest] == NSOrderedAscending)) oldest = created;
+    }
+    return oldest;
 }
 
 NSArray *ApolloShowHiddenMergePage(NSArray *items, NSArray *hiddenLinks, NSString *subreddit,

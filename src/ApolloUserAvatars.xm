@@ -5566,12 +5566,17 @@ static void ApolloAvatarInsertSubredditIconIntoPostInfo(id postInfo, NSString *s
     }
 }
 
-// Apollo's own "show subreddit icons on posts" setting — the share preview
-// should mirror the live byline, which follows this, not the tweak's user
-// avatar setting. Missing key = Apollo's default (icons on).
+// Apollo's own "show subreddit icons on posts" setting (Settings > Appearance
+// > Posts > Show Subreddit Icons) — the share preview should mirror the live
+// byline, which follows this, not the tweak's user avatar setting.
+//
+// A missing key means the user never touched the switch, which Apollo shows
+// as off (the key is written only once the switch is flipped). Treating
+// missing as on drew the icon into every share image for users who never
+// turned subreddit icons on, even though their feed shows none.
 static BOOL ApolloNativeShowSubredditIconsForPosts(void) {
     id value = [[NSUserDefaults standardUserDefaults] objectForKey:@"ShowSubredditIconsForPosts"];
-    return value ? [value boolValue] : YES;
+    return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : NO;
 }
 
 static void ApolloAvatarApplySubredditIconToSharePreview(id postInfo, NSString *subreddit) {
@@ -5614,8 +5619,10 @@ static void ApolloAvatarApplySubredditIconToSharePreview(id postInfo, NSString *
             BOOL hideUsernames = ApolloReadBoolIvar(node, "hideUsernames", NO);
             BOOL hideSubreddit = ApolloReadBoolIvar(node, "hideSubreddit", NO);
             NSString *username = ApolloUsernameFromCell(node, @"link");
-            ApolloLog(@"[UserAvatars] Share preview layout details=%d hideUsernames=%d hideSubreddit=%d u/%@ node=%p",
-                      includePostDetails, hideUsernames, hideSubreddit, username, node);
+            ApolloLog(@"[UserAvatars] Share preview layout details=%d hideUsernames=%d hideSubreddit=%d userAvatars=%d subredditIconsPref=%@ u/%@ node=%p",
+                      includePostDetails, hideUsernames, hideSubreddit, sShowUserAvatars,
+                      [[NSUserDefaults standardUserDefaults] objectForKey:@"ShowSubredditIconsForPosts"] ?: @"(unset)",
+                      username, node);
             // No author line without post details; no avatar when usernames
             // are hidden — the rendered text won't contain the author.
             if (!includePostDetails) return;

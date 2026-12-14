@@ -36,6 +36,7 @@
 #import "ApolloOwnCommentFlair.h"
 #import "UserDefaultConstants.h"
 #import <math.h>
+#include <atomic>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import "ApolloClasses.h"
@@ -80,6 +81,65 @@ static char kApolloFlairNodeResolvedTextKey;
 // Guards the re-tag/recolor pass inside the setBackgroundColor: chokepoint so a
 // nested background/text write can't re-enter it.
 static char kApolloFlairReentrancyKey;
+
+#pragma mark - Diagnostics (diag/flair-colors)
+
+// DIAGNOSTIC ONLY. Answers "how many flairs end up with a generated (made-up)
+// color, and why". Every RDKFlair that passes through JSON recovery is tagged
+// with a short description of what Reddit actually sent (raw background value,
+// text color mode, template id, post id), WHETHER OR NOT a color was found. At
+// render time, the first resolve of each FlairNode logs which path it took:
+//   assoc     - colors recovered from this exact flair instance's JSON
+//   cache     - text-keyed fallback cache hit (may be another post's color)
+//   generated - hash color; the log says whether the flair was tagged with
+//               "Reddit sent no color" or was never seen by recovery at all
+// A running tally is logged every 20 resolves. Lines are tagged [FlairDiag].
+static char kApolloFlairDiagTagKey;
+
+static std::atomic<NSUInteger> sFlairDiagRecoverLinkWithColor;
+static std::atomic<NSUInteger> sFlairDiagRecoverLinkNoColor;
+static std::atomic<NSUInteger> sFlairDiagRecoverAuthorWithColor;
+static std::atomic<NSUInteger> sFlairDiagRecoverAuthorNoColor;
+static std::atomic<NSUInteger> sFlairDiagApplyAssoc;
+static std::atomic<NSUInteger> sFlairDiagApplyCache;
+static std::atomic<NSUInteger> sFlairDiagApplyGeneratedNoColor;   // tagged: Reddit sent no usable color
+static std::atomic<NSUInteger> sFlairDiagApplyGeneratedUntagged;  // never passed through recovery
+static std::atomic<NSUInteger> sFlairDiagApplyFailed;
+
+typedef NS_ENUM(NSInteger, ApolloFlairDiagSource) {
+    ApolloFlairDiagSourceNone = 0,
+    ApolloFlairDiagSourceAssoc,
+    ApolloFlairDiagSourceCache,
+};
+
+// Describe a raw JSON value for the log: quoted string, <missing>, <null>, or class.
+static NSString *ApolloFlairDiagValue(id value) {
+    if (!value) return @"<missing>";
+    if (value == [NSNull null]) return @"<null>";
+    if ([value isKindOfClass:[NSString class]]) {
+        NSString *str = (NSString *)value;
+        if (str.length > 40) str = [[str substringToIndex:40] stringByAppendingString:@"…"];
+        return [NSString stringWithFormat:@"'%@'", str];
+    }
+    return [NSString stringWithFormat:@"<%@>", NSStringFromClass([value class])];
+}
+
+static void ApolloFlairDiagTag(NSArray *flairs, NSString *tag) {
+    if (![flairs isKindOfClass:[NSArray class]] || !tag) return;
+    for (id flair in flairs) {
+        objc_setAssociatedObject(flair, &kApolloFlairDiagTagKey, tag, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void ApolloFlairDiagSummary(void) {
+    ApolloLog(@"[FlairDiag] summary: recover link color=%lu none=%lu | author color=%lu none=%lu || "
+              @"render assoc=%lu cache=%lu generated(reddit-sent-none)=%lu generated(untagged)=%lu failed=%lu",
+              (unsigned long)sFlairDiagRecoverLinkWithColor, (unsigned long)sFlairDiagRecoverLinkNoColor,
+              (unsigned long)sFlairDiagRecoverAuthorWithColor, (unsigned long)sFlairDiagRecoverAuthorNoColor,
+              (unsigned long)sFlairDiagApplyAssoc, (unsigned long)sFlairDiagApplyCache,
+              (unsigned long)sFlairDiagApplyGeneratedNoColor, (unsigned long)sFlairDiagApplyGeneratedUntagged,
+              (unsigned long)sFlairDiagApplyFailed);
+}
 
 #pragma mark - Fallback cache (text -> colors)
 
@@ -223,8 +283,41 @@ static void ApolloFlairRecoverColors(id model, NSDictionary *rawJson, BOOL isLin
     NSDictionary *json = ApolloFlairFlairSource(rawJson);
     if (![json isKindOfClass:[NSDictionary class]]) return;
 
+    NSString *diagID = ApolloFlairDiagValue(json[@"name"] ?: json[@"id"]);
+    NSString *diagSub = ApolloFlairDiagValue(json[@"subreddit"]);
+
     if (isLink) {
         UIColor *linkBG = ApolloFlairColorFromHex(json[@"link_flair_background_color"]);
+
+        NSArray *linkFlair = ApolloFlairArrayProperty(model, @selector(linkFlair));
+        NSArray *linkFlairRich = ApolloFlairArrayProperty(model, @selector(linkFlairRichText));
+        NSString *linkFlairText = ApolloFlairStringProperty(model, @selector(linkFlairText));
+        BOOL hasLinkFlair = linkFlair.count > 0 || linkFlairRich.count > 0 || linkFlairText.length > 0 ||
+                            [json[@"link_flair_text"] isKindOfClass:[NSString class]];
+        if (hasLinkFlair) {
+            if (linkBG) sFlairDiagRecoverLinkWithColor++; else sFlairDiagRecoverLinkNoColor++;
+            NSString *tag = [NSString stringWithFormat:@"link %@ bg=%@ tc=%@ tmpl=%@",
+                             diagID,
+                             ApolloFlairDiagValue(json[@"link_flair_background_color"]),
+                             ApolloFlairDiagValue(json[@"link_flair_text_color"]),
+                             ApolloFlairDiagValue(json[@"link_flair_template_id"])];
+            ApolloFlairDiagTag(linkFlair, tag);
+            ApolloFlairDiagTag(linkFlairRich, tag);
+            ApolloLog(@"[FlairDiag] recover link %@ sub=%@ text=%@ bg=%@ tc=%@ type=%@ tmpl=%@ css=%@ "
+                      @"richJSON=%lu | model linkFlair=%lu linkFlairRichText=%lu linkFlairText=%@ -> %@",
+                      diagID, diagSub,
+                      ApolloFlairDiagValue(json[@"link_flair_text"]),
+                      ApolloFlairDiagValue(json[@"link_flair_background_color"]),
+                      ApolloFlairDiagValue(json[@"link_flair_text_color"]),
+                      ApolloFlairDiagValue(json[@"link_flair_type"]),
+                      ApolloFlairDiagValue(json[@"link_flair_template_id"]),
+                      ApolloFlairDiagValue(json[@"link_flair_css_class"]),
+                      (unsigned long)([json[@"link_flair_richtext"] isKindOfClass:[NSArray class]] ? [json[@"link_flair_richtext"] count] : 0),
+                      (unsigned long)linkFlair.count, (unsigned long)linkFlairRich.count,
+                      ApolloFlairDiagValue(linkFlairText),
+                      linkBG ? @"COLOR" : @"NO-COLOR");
+        }
+
         if (linkBG) {
             UIColor *linkText = ApolloFlairTextColorForMode(json[@"link_flair_text_color"]);
             ApolloFlairAnnotate(ApolloFlairArrayProperty(model, @selector(linkFlair)), linkBG, linkText);
@@ -234,6 +327,22 @@ static void ApolloFlairRecoverColors(id model, NSDictionary *rawJson, BOOL isLin
     }
 
     UIColor *authorBG = ApolloFlairColorFromHex(json[@"author_flair_background_color"]);
+    {
+        // Author flair: counts + tag only (its text is user-written, so it is
+        // not logged per item).
+        NSArray *authorFlair = ApolloFlairArrayProperty(model, @selector(authorFlair));
+        NSArray *authorFlairRich = ApolloFlairArrayProperty(model, @selector(authorFlairRichtext));
+        if (authorFlair.count > 0 || authorFlairRich.count > 0) {
+            if (authorBG) sFlairDiagRecoverAuthorWithColor++; else sFlairDiagRecoverAuthorNoColor++;
+            NSString *tag = [NSString stringWithFormat:@"author(%@) %@ bg=%@ tc=%@ tmpl=%@",
+                             isLink ? @"post" : @"comment", diagID,
+                             ApolloFlairDiagValue(json[@"author_flair_background_color"]),
+                             ApolloFlairDiagValue(json[@"author_flair_text_color"]),
+                             ApolloFlairDiagValue(json[@"author_flair_template_id"])];
+            ApolloFlairDiagTag(authorFlair, tag);
+            ApolloFlairDiagTag(authorFlairRich, tag);
+        }
+    }
     if (authorBG) {
         UIColor *authorText = ApolloFlairTextColorForMode(json[@"author_flair_text_color"]);
         ApolloFlairAnnotate(ApolloFlairArrayProperty(model, @selector(authorFlair)), authorBG, authorText);
@@ -279,7 +388,9 @@ static BOOL ApolloFlairGeneratedColors(NSString *text, UIColor **outBackground, 
 
 // Resolve the recovered colors for a FlairNode: prefer the precise associated
 // objects on its flair instances, fall back to the text-keyed cache.
-static BOOL ApolloFlairResolveColors(NSArray *flairs, UIColor **outBackground, UIColor **outTextColor) {
+static BOOL ApolloFlairResolveColors(NSArray *flairs, UIColor **outBackground, UIColor **outTextColor,
+                                     ApolloFlairDiagSource *outSource) {
+    if (outSource) *outSource = ApolloFlairDiagSourceNone;
     if (![flairs isKindOfClass:[NSArray class]]) return NO;
 
     for (id flair in flairs) {
@@ -287,6 +398,7 @@ static BOOL ApolloFlairResolveColors(NSArray *flairs, UIColor **outBackground, U
         if (background) {
             if (outBackground) *outBackground = background;
             if (outTextColor) *outTextColor = objc_getAssociatedObject(flair, &kApolloFlairTextColorKey);
+            if (outSource) *outSource = ApolloFlairDiagSourceAssoc;
             return YES;
         }
     }
@@ -296,6 +408,7 @@ static BOOL ApolloFlairResolveColors(NSArray *flairs, UIColor **outBackground, U
         if (ApolloFlairCachedColors(ApolloFlairText(flair), &background, &textColor)) {
             if (outBackground) *outBackground = background;
             if (outTextColor) *outTextColor = textColor;
+            if (outSource) *outSource = ApolloFlairDiagSourceCache;
             return YES;
         }
     }
@@ -430,10 +543,47 @@ static void ApolloFlairApply(id node, BOOL allowTextRecolor) {
     if (!background) {
         // Prefer Reddit's assigned color; otherwise generate a stable color from
         // the flair text so flairs still stand out in subreddits that set none.
-        if (!ApolloFlairResolveColors(flairs, &background, &textColor) || !background) {
+        ApolloFlairDiagSource source = ApolloFlairDiagSourceNone;
+        NSString *diagSourceName = nil;
+        if (!ApolloFlairResolveColors(flairs, &background, &textColor, &source) || !background) {
             NSString *text = ApolloFlairText(flairs.firstObject);
-            if (!ApolloFlairGeneratedColors(text, &background, &textColor) || !background) return;
+            if (!ApolloFlairGeneratedColors(text, &background, &textColor) || !background) {
+                sFlairDiagApplyFailed++;
+                ApolloLog(@"[FlairDiag] render FAILED (no text to hash) flairs=%lu class=%@ tag=%@",
+                          (unsigned long)flairs.count, NSStringFromClass([flairs.firstObject class]),
+                          objc_getAssociatedObject(flairs.firstObject, &kApolloFlairDiagTagKey) ?: @"<untagged>");
+                return;
+            }
+            source = ApolloFlairDiagSourceNone;
         }
+
+        // Which flair instance carries a recovery tag (any of them).
+        NSString *diagTag = nil;
+        for (id flair in flairs) {
+            diagTag = objc_getAssociatedObject(flair, &kApolloFlairDiagTagKey);
+            if (diagTag) break;
+        }
+        if (source == ApolloFlairDiagSourceAssoc) {
+            sFlairDiagApplyAssoc++; diagSourceName = @"assoc";
+        } else if (source == ApolloFlairDiagSourceCache) {
+            sFlairDiagApplyCache++; diagSourceName = @"cache";
+        } else if (diagTag) {
+            sFlairDiagApplyGeneratedNoColor++; diagSourceName = @"GENERATED(reddit-sent-none)";
+        } else {
+            sFlairDiagApplyGeneratedUntagged++; diagSourceName = @"GENERATED(untagged)";
+        }
+        NSMutableArray *texts = [NSMutableArray array];
+        for (id flair in flairs) [texts addObject:ApolloFlairDiagValue(ApolloFlairText(flair))];
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        [background getRed:&r green:&g blue:&b alpha:&a];
+        ApolloLog(@"[FlairDiag] render source=%@ color=#%02x%02x%02x node=%p flairs=%lu class=%@ texts=[%@] tag=%@",
+                  diagSourceName, (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255),
+                  node, (unsigned long)flairs.count, NSStringFromClass([flairs.firstObject class]),
+                  [texts componentsJoinedByString:@","], diagTag ?: @"<untagged>");
+        NSUInteger total = sFlairDiagApplyAssoc + sFlairDiagApplyCache + sFlairDiagApplyGeneratedNoColor +
+                           sFlairDiagApplyGeneratedUntagged + sFlairDiagApplyFailed;
+        if (total % 20 == 0) ApolloFlairDiagSummary();
+
         objc_setAssociatedObject(node, &kApolloFlairNodeResolvedBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(node, &kApolloFlairNodeResolvedTextKey, textColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }

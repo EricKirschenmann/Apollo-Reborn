@@ -2862,9 +2862,63 @@ static char kApolloVideoCommentSessionClaimKey;
 // (transportBarCustomMenuItems / contextualActions are tvOS-only API). The
 // long-press menu on the comment thumbnail already offers Save Video, but once
 // the video is open there was no way to save it. Float a small Save button
-// over the player, below the top control row so it never covers AVKit's own
-// close / PiP / volume buttons. It uses the same DASH export source and the
-// same Photos save path as the long-press menu, so audio is kept.
+// over the player, just below AVKit's top-trailing volume controls so it never
+// covers its close / PiP / mute buttons. It uses the same DASH export source
+// and the same Photos save path as the long-press menu, so audio is kept.
+//
+// Placement and fading follow AVKit's own custom-controls view when it is
+// there (private, read defensively): its volume-controls layout guide gives
+// the bottom of the top-trailing control group in every orientation, and its
+// areVolumeControlsVisible flag flips when AVKit shows/hides its chrome. When
+// either is missing the button falls back to a fixed safe-area offset and
+// stays visible, which is still usable.
+
+// Retains the observed AVKit view, so the observation is always removed
+// before that view can deallocate. Associated with the player controller.
+@interface ApolloVideoCommentSaveButtonSync : NSObject
+@property (nonatomic, strong) UIView *controlsView;
+@property (nonatomic, weak) UIView *button;
+@end
+
+static void *kApolloVideoCommentControlsVisibleContext = &kApolloVideoCommentControlsVisibleContext;
+static char kApolloVideoCommentSaveButtonSyncKey;
+
+@implementation ApolloVideoCommentSaveButtonSync
+- (void)applyVisibilityAnimated:(BOOL)animated {
+    UIView *button = self.button;
+    if (!button) return;
+    BOOL visible = [[self.controlsView valueForKey:@"areVolumeControlsVisible"] boolValue];
+    void (^apply)(void) = ^{ button.alpha = visible ? 1.0 : 0.0; };
+    button.userInteractionEnabled = visible;
+    if (animated) [UIView animateWithDuration:0.25 animations:apply];
+    else apply();
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context != kApolloVideoCommentControlsVisibleContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self applyVisibilityAnimated:YES]; });
+}
+- (void)dealloc {
+    [_controlsView removeObserver:self forKeyPath:@"areVolumeControlsVisible"
+                          context:kApolloVideoCommentControlsVisibleContext];
+}
+@end
+
+// AVKit's private custom-controls view, only if it has the members we read and
+// already sits inside the player's view (constraints across unrelated
+// hierarchies would throw).
+static UIView *ApolloVideoCommentControlsView(AVPlayerViewController *viewer) {
+    UIView *controls = ApolloSendObject(viewer, @selector(customControlsView));
+    if (![controls isKindOfClass:UIView.class]) return nil;
+    if (![controls respondsToSelector:@selector(areVolumeControlsVisible)] ||
+        ![controls respondsToSelector:@selector(volumeControlsAreaLayoutGuide)]) return nil;
+    if (![controls isDescendantOfView:viewer.view]) return nil;
+    return controls;
+}
+
 static void ApolloAddVideoCommentSaveButton(AVPlayerViewController *viewer, NSURL *exportURL) {
     if (!viewer || ![exportURL isKindOfClass:NSURL.class]) return;
     UIView *root = viewer.view;
@@ -2898,17 +2952,48 @@ static void ApolloAddVideoCommentSaveButton(AVPlayerViewController *viewer, NSUR
     [root addSubview:background];
 
     UILayoutGuide *safe = root.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [background.widthAnchor constraintEqualToConstant:44.0],
         [background.heightAnchor constraintEqualToConstant:44.0],
         [background.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16.0],
-        [background.topAnchor constraintEqualToAnchor:safe.topAnchor constant:64.0],
         [button.leadingAnchor constraintEqualToAnchor:background.contentView.leadingAnchor],
         [button.trailingAnchor constraintEqualToAnchor:background.contentView.trailingAnchor],
         [button.topAnchor constraintEqualToAnchor:background.contentView.topAnchor],
         [button.bottomAnchor constraintEqualToAnchor:background.contentView.bottomAnchor],
     ]];
-    ApolloLog(@"[InlineImages] video comment fullscreen save button added");
+
+    UIView *controls = ApolloVideoCommentControlsView(viewer);
+    UILayoutGuide *volumeGuide = controls ? ApolloSendObject(controls, @selector(volumeControlsAreaLayoutGuide)) : nil;
+    BOOL followsAVKit = [volumeGuide isKindOfClass:UILayoutGuide.class] &&
+                        [volumeGuide.owningView isDescendantOfView:root];
+    if (followsAVKit) {
+        // 12pt clear of the mute/volume group, whatever its height in this
+        // orientation, but never above the old fixed position.
+        [constraints addObject:[background.topAnchor constraintEqualToAnchor:volumeGuide.bottomAnchor constant:12.0]];
+        NSLayoutConstraint *floor = [background.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:8.0];
+        [constraints addObject:floor];
+    } else {
+        // Fallback: below the top control row. Landscape has no top safe
+        // inset, so keep a larger absolute clearance from the screen edge too.
+        NSLayoutConstraint *preferred = [background.topAnchor constraintEqualToAnchor:safe.topAnchor constant:64.0];
+        preferred.priority = UILayoutPriorityDefaultHigh;
+        [constraints addObject:preferred];
+        [constraints addObject:[background.topAnchor constraintGreaterThanOrEqualToAnchor:root.topAnchor constant:84.0]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
+
+    if (followsAVKit) {
+        ApolloVideoCommentSaveButtonSync *sync = [ApolloVideoCommentSaveButtonSync new];
+        sync.controlsView = controls;
+        sync.button = background;
+        [controls addObserver:sync forKeyPath:@"areVolumeControlsVisible"
+                      options:0 context:kApolloVideoCommentControlsVisibleContext];
+        objc_setAssociatedObject(viewer, &kApolloVideoCommentSaveButtonSyncKey, sync,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [sync applyVisibilityAnimated:NO];
+    }
+    ApolloLog(@"[InlineImages] video comment fullscreen save button added followsAVKit=%d controls=%p",
+              followsAVKit, controls);
 }
 
 static BOOL ApolloPresentRedditVideoCommentURL(NSURL *url, UIView *sourceView) {

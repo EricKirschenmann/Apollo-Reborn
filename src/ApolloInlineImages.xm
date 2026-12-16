@@ -2642,6 +2642,40 @@ BOOL ApolloPresentProfileBanner(NSURL *url, UIView *sourceView) {
 static void ApolloOpenImageChestURLNormally(NSURL *url);
 static BOOL ApolloPresentOrResolveImageChestAlbumURL(NSURL *url, UIView *sourceView, void (^fallback)(void));
 
+// Retains the observed AVKit view, so the observation is always removed
+// before that view can deallocate. Associated with the player controller.
+@interface ApolloVideoCommentSaveButtonSync : NSObject
+@property (nonatomic, strong) UIView *controlsView;
+@property (nonatomic, weak) UIView *button;
+@end
+
+static void *kApolloVideoCommentControlsVisibleContext = &kApolloVideoCommentControlsVisibleContext;
+static char kApolloVideoCommentSaveButtonSyncKey;
+
+@implementation ApolloVideoCommentSaveButtonSync
+- (void)applyVisibilityAnimated:(BOOL)animated {
+    UIView *button = self.button;
+    if (!button) return;
+    BOOL visible = [[self.controlsView valueForKey:@"areVolumeControlsVisible"] boolValue];
+    void (^apply)(void) = ^{ button.alpha = visible ? 1.0 : 0.0; };
+    button.userInteractionEnabled = visible;
+    if (animated) [UIView animateWithDuration:0.25 animations:apply];
+    else apply();
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context != kApolloVideoCommentControlsVisibleContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self applyVisibilityAnimated:YES]; });
+}
+- (void)dealloc {
+    [_controlsView removeObserver:self forKeyPath:@"areVolumeControlsVisible"
+                          context:kApolloVideoCommentControlsVisibleContext];
+}
+@end
+
 @implementation ApolloInlineImageDispatcher
 
 + (instancetype)shared {
@@ -2872,40 +2906,6 @@ static char kApolloVideoCommentSessionClaimKey;
 // areVolumeControlsVisible flag flips when AVKit shows/hides its chrome. When
 // either is missing the button falls back to a fixed safe-area offset and
 // stays visible, which is still usable.
-
-// Retains the observed AVKit view, so the observation is always removed
-// before that view can deallocate. Associated with the player controller.
-@interface ApolloVideoCommentSaveButtonSync : NSObject
-@property (nonatomic, strong) UIView *controlsView;
-@property (nonatomic, weak) UIView *button;
-@end
-
-static void *kApolloVideoCommentControlsVisibleContext = &kApolloVideoCommentControlsVisibleContext;
-static char kApolloVideoCommentSaveButtonSyncKey;
-
-@implementation ApolloVideoCommentSaveButtonSync
-- (void)applyVisibilityAnimated:(BOOL)animated {
-    UIView *button = self.button;
-    if (!button) return;
-    BOOL visible = [[self.controlsView valueForKey:@"areVolumeControlsVisible"] boolValue];
-    void (^apply)(void) = ^{ button.alpha = visible ? 1.0 : 0.0; };
-    button.userInteractionEnabled = visible;
-    if (animated) [UIView animateWithDuration:0.25 animations:apply];
-    else apply();
-}
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
-                        change:(NSDictionary *)change context:(void *)context {
-    if (context != kApolloVideoCommentControlsVisibleContext) {
-        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
-        return;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{ [self applyVisibilityAnimated:YES]; });
-}
-- (void)dealloc {
-    [_controlsView removeObserver:self forKeyPath:@"areVolumeControlsVisible"
-                          context:kApolloVideoCommentControlsVisibleContext];
-}
-@end
 
 // AVKit's private custom-controls view, only if it has the members we read and
 // already sits inside the player's view (constraints across unrelated

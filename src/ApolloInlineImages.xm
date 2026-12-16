@@ -2857,6 +2857,60 @@ static void ApolloReleaseVideoCommentAudioSession(NSUInteger generation) {
 
 static char kApolloVideoCommentSessionClaimKey;
 
+// The fullscreen player for a video comment is Apple's AVPlayerViewController,
+// which has no public way on iOS to add an action to its own controls
+// (transportBarCustomMenuItems / contextualActions are tvOS-only API). The
+// long-press menu on the comment thumbnail already offers Save Video, but once
+// the video is open there was no way to save it. Float a small Save button
+// over the player, below the top control row so it never covers AVKit's own
+// close / PiP / volume buttons. It uses the same DASH export source and the
+// same Photos save path as the long-press menu, so audio is kept.
+static void ApolloAddVideoCommentSaveButton(AVPlayerViewController *viewer, NSURL *exportURL) {
+    if (!viewer || ![exportURL isKindOfClass:NSURL.class]) return;
+    UIView *root = viewer.view;
+
+    UIVisualEffectView *background = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    background.translatesAutoresizingMaskIntoConstraints = NO;
+    background.layer.cornerRadius = 22.0;
+    background.layer.masksToBounds = YES;
+    background.accessibilityIdentifier = @"ApolloVideoCommentSaveButton";
+
+    __weak AVPlayerViewController *weakViewer = viewer;
+    NSURL *frozenURL = [exportURL copy];
+    UIAction *save = [UIAction actionWithTitle:@"Save Video"
+                                         image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                    identifier:nil
+                                       handler:^(__unused UIAction *action) {
+        AVPlayerViewController *strongViewer = weakViewer;
+        if (!strongViewer.viewIfLoaded.window) return;
+        ApolloLog(@"[InlineImages] video comment fullscreen save url=%@", frozenURL);
+        ApolloSaveAllMedia(@[[[ApolloSaveAllMediaItem alloc] initWithURL:frozenURL isVideo:YES]],
+                           strongViewer);
+    }];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem primaryAction:save];
+    // Icon only: the title is kept for VoiceOver.
+    [button setTitle:nil forState:UIControlStateNormal];
+    button.accessibilityLabel = @"Save Video";
+    button.tintColor = UIColor.whiteColor;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [background.contentView addSubview:button];
+    [root addSubview:background];
+
+    UILayoutGuide *safe = root.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [background.widthAnchor constraintEqualToConstant:44.0],
+        [background.heightAnchor constraintEqualToConstant:44.0],
+        [background.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16.0],
+        [background.topAnchor constraintEqualToAnchor:safe.topAnchor constant:64.0],
+        [button.leadingAnchor constraintEqualToAnchor:background.contentView.leadingAnchor],
+        [button.trailingAnchor constraintEqualToAnchor:background.contentView.trailingAnchor],
+        [button.topAnchor constraintEqualToAnchor:background.contentView.topAnchor],
+        [button.bottomAnchor constraintEqualToAnchor:background.contentView.bottomAnchor],
+    ]];
+    ApolloLog(@"[InlineImages] video comment fullscreen save button added");
+}
+
 static BOOL ApolloPresentRedditVideoCommentURL(NSURL *url, UIView *sourceView) {
     NSURL *streamURL = ApolloRedditVideoCommentHLSURL(url);
     if (!streamURL) return NO;
@@ -2905,7 +2959,10 @@ static BOOL ApolloPresentRedditVideoCommentURL(NSURL *url, UIView *sourceView) {
 
     ApolloLog(@"[InlineImages] opening native video comment asset=%@ stream=%@",
               ApolloMediaMetadataIDFromVideoURL(url), streamURL);
+    NSURL *exportURL = ApolloInlineVideoSource(url, YES);
     [top presentViewController:viewer animated:YES completion:^{
+        // Added after presentation so it sits above AVKit's own views.
+        ApolloAddVideoCommentSaveButton(viewer, exportURL);
         [player play];
     }];
     return YES;

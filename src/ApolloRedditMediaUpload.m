@@ -13,6 +13,27 @@ static NSError *ApolloRedditUploadError(NSInteger code, NSString *message) {
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"Reddit media upload failed"}];
 }
 
+// Diagnostics for a lease Reddit refused (#1913): which lease, the HTTP status,
+// the Content-Type and the first 300 characters of Reddit's answer. A refused
+// lease carries no upload fields or signed URLs, only Reddit's error JSON or
+// block page, so the snippet holds nothing secret.
+static void ApolloLogRefusedRedditLease(NSString *lease, NSURLResponse *response, NSData *data) {
+    NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+    NSString *contentType = [http.allHeaderFields[@"Content-Type"] description] ?: @"(none)";
+    NSString *body = data.length > 0 ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"(not UTF-8)") : @"(empty)";
+    body = [[body componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
+    if (body.length > 300) body = [[body substringToIndex:300] stringByAppendingString:@"…"];
+    ApolloLogError(@"[RedditUpload] %@ lease refused: HTTP %ld, Content-Type %@, %lu bytes: %@",
+                   lease, (long)http.statusCode, contentType, (unsigned long)data.length, body);
+}
+
+static NSError *ApolloRedditUploadLeaseRefusedError(NSInteger statusCode) {
+    NSString *message = statusCode > 0
+        ? [NSString stringWithFormat:@"Reddit did not provide upload fields (HTTP %ld)", (long)statusCode]
+        : @"Reddit did not provide upload fields";
+    return ApolloRedditUploadError(statusCode ?: 20, message);
+}
+
 static NSError *ApolloRedditUploadCancelledError(void) {
     return [NSError errorWithDomain:NSURLErrorDomain
                                code:NSURLErrorCancelled
@@ -542,7 +563,8 @@ static void ApolloRequestRedditMediaAsset(NSData *mediaData,
 
         NSInteger statusCode = [(NSHTTPURLResponse *)response statusCode];
         if (![response isKindOfClass:[NSHTTPURLResponse class]] || statusCode < 200 || statusCode >= 300 || data.length == 0) {
-            completion(nil, nil, nil, ApolloRedditUploadError(statusCode ?: 20, @"Reddit did not provide upload fields"));
+            ApolloLogRefusedRedditLease(@"OAuth media/asset.json", response, data);
+            completion(nil, nil, nil, ApolloRedditUploadLeaseRefusedError(statusCode));
             return;
         }
 
@@ -674,7 +696,8 @@ static void ApolloRequestRedditMediaAssetViaCookie(NSData *mediaData,
         }
 
         if (!http || statusCode < 200 || statusCode >= 300 || data.length == 0) {
-            completion(nil, nil, nil, ApolloRedditUploadError(statusCode ?: 20, @"Reddit did not provide upload fields"));
+            ApolloLogRefusedRedditLease(@"Keyless web image_upload_s3.json", response, data);
+            completion(nil, nil, nil, ApolloRedditUploadLeaseRefusedError(statusCode));
             return;
         }
 

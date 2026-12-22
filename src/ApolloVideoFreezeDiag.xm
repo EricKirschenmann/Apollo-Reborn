@@ -137,6 +137,15 @@ static BOOL ApolloFreezeIsHeader(id node) {
     return owner && ApolloReadBoolIvar(owner, "isShownInCommentsHeader", NO);
 }
 
+// Heat, Low Power Mode or a nearly empty battery can slow the phone down.
+static NSString *ApolloFreezePhoneState(void) {
+    UIDevice *device = UIDevice.currentDevice;
+    NSProcessInfo *process = NSProcessInfo.processInfo;
+    return [NSString stringWithFormat:@"battery=%.0f%% charging=%d lowPower=%d thermal=%ld",
+            device.batteryLevel * 100.0f, device.batteryState == UIDeviceBatteryStateCharging,
+            process.lowPowerModeEnabled, (long)process.thermalState];
+}
+
 @implementation ApolloVideoFreezeWatch
 
 - (void)note:(NSString *)text {
@@ -227,9 +236,9 @@ static BOOL ApolloFreezeIsHeader(id node) {
 - (void)begin {
     self.start = self.lastSample = CACurrentMediaTime();
     self.history = [NSMutableString string];
-    [self note:[NSString stringWithFormat:@"watch start %@ smoothing=%d build=%@",
+    [self note:[NSString stringWithFormat:@"watch start %@ smoothing=%d iOS=%@ %@",
                 ApolloFreezeIsHeader(self.node) ? @"post header" : @"feed", sFeedVideoScrollSmoothing,
-                UIDevice.currentDevice.systemVersion]];
+                UIDevice.currentDevice.systemVersion, ApolloFreezePhoneState()]];
     __weak ApolloVideoFreezeWatch *weakSelf = self;
     self.timer = [NSTimer timerWithTimeInterval:kSampleInterval repeats:YES block:^(NSTimer *timer) {
         ApolloVideoFreezeWatch *watch = weakSelf;
@@ -276,14 +285,19 @@ static BOOL ApolloFreezeIsHeader(id node) {
         [self note:[@"changed " stringByAppendingString:state]];
     }
 
-    if (player && layer && player.rate > 0.0f && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
+    // A closed post's player runs on until its node is freed, and a backgrounded
+    // app's layer drops its picture. Neither is a freeze anyone can see.
+    BOOL onScreen = view.window && !layer.hidden
+        && UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    if (onScreen && player && layer && player.rate > 0.0f
+        && player.timeControlStatus == AVPlayerTimeControlStatusPlaying) {
         [self comparePictureOnLayer:layer player:player now:now];
     } else {
-        // Paused or waiting: a still picture is expected.
+        // Paused, waiting or off screen: a still picture is expected.
         self.picture = (ApolloFreezePicture){NO, 0, 0, 0};
         if (self.frozen) {
             self.longestFreeze = MAX(self.longestFreeze, now - self.pictureSince);
-            [self note:@"stopped playing while the picture was frozen"];
+            [self note:@"paused, closed or left the app while the picture was frozen"];
             self.frozen = NO;
         }
     }
@@ -325,6 +339,7 @@ static BOOL ApolloFreezeIsHeader(id node) {
         [self note:[NSString stringWithFormat:@"PICTURE FROZEN since +%.2fs (clock %.2f) hasPicture=%d surface=%u seed=%u hash=%d %@",
                     self.pictureSince - self.start, self.pictureClock, picture.valid, picture.surfaceID,
                     picture.seed, picture.hash != 0, self.lastState]];
+        [self note:ApolloFreezePhoneState()];
         [self noteAccessLog:@"frozen"];
     }
 }
@@ -414,6 +429,10 @@ static void ApolloFreezeNoteCall(id node, NSString *call) {
             return;
         }
     }
+    // batteryLevel reads -1 without this.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+    });
     %init(VideoFreezeDiag, ASVideoNode = videoNodeClass);
     ApolloLog(@"[VideoFreezeDiag] logging installed (#1950)");
 }

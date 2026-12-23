@@ -223,6 +223,8 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloComposerLayout.xm \
     $(SRC_DIR)/ApolloComposerMentionGuard.xm \
     $(SRC_DIR)/ApolloPostComposerStyle.xm \
+    $(SRC_DIR)/ApolloEditorToolbar.xm \
+    $(SRC_DIR)/ApolloEditorToolbarLayout.m \
     $(SRC_DIR)/ApolloMarkdownBodyCleanup.xm \
     $(SRC_DIR)/ApolloSpoilerReveal.m \
     $(SRC_DIR)/ApolloSpoilerRevealCopies.xm \
@@ -494,6 +496,8 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/settings/ApolloSubredditLayoutViewController.m \
     $(SRC_DIR)/settings/ApolloSubredditSectionsViewController.m \
     $(SRC_DIR)/settings/ApolloActionMenuSettingsViewController.m \
+    $(SRC_DIR)/settings/ApolloEditorToolbarSettingsViewController.m \
+    $(SRC_DIR)/settings/ApolloReorderItemCell.m \
     $(SRC_DIR)/settings/ApolloAISettingsViewController.m \
     $(SRC_DIR)/settings/ApolloDeletedCommentsSettingsViewController.m \
     $(SRC_DIR)/settings/ApolloKagiSessionLinkViewController.m \

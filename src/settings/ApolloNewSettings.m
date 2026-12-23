@@ -26,6 +26,7 @@ static NSArray<ApolloNewSetting *> *ApolloNewSettingsListed(void) {
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Posts & Feeds", @"Show Outside Apollo" ]
                               available:^BOOL { return sFloatingPostTabs && ApolloFloatingTabsOutsideSupported(); }],
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Anime Lookup" ]],
+        [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Language" ]],
 
         // v4.2.1
         [ApolloNewSetting settingAtPath:@[ @"What's New" ]],

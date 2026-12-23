@@ -73,8 +73,14 @@ KSCRASH_FILES := \
 # ApolloHolidayButtons.xm and ApolloHolidayEffects.xm must stay before
 # ApolloThemeRuntime.xm and ApolloFlairColors.xm: those modules' ASImageNode and
 # flair hooks are outermost and step aside for the holiday art.
+# ApolloAppLanguageReading.m must stay the last source with hooks (added below).
 ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloClasses.m \
+    $(SRC_DIR)/localization/ApolloUICatalog.m \
+    $(SRC_DIR)/localization/ApolloAppLanguage.m \
+    $(SRC_DIR)/localization/ApolloAppLanguageHooks.xm \
+    $(SRC_DIR)/localization/ApolloAppLanguageDownload.m \
+    $(SRC_DIR)/settings/ApolloLanguageViewController.m \
     $(SRC_DIR)/ApolloFoundationModels.swift \
     $(SRC_DIR)/ApolloAISummary.xm \
     $(SRC_DIR)/ApolloAICloudBridge.m \
@@ -648,6 +654,10 @@ $(info [ApolloReborn] Anime Lookup: MyAnimeList client ID set, sign-in is one ta
 else
 $(info [ApolloReborn] Anime Lookup: no APOLLO_MAL_CLIENT_ID, MyAnimeList sign-in asks for a pasted Client ID)
 endif
+
+# Last, so its hooks are outermost: they tell the app's own reads of a text (the
+# English original) from iOS's (what is on screen) by their direct caller.
+ApolloReborn_FILES += $(SRC_DIR)/localization/ApolloAppLanguageReading.m
 
 # Simulator/dev builds (APOLLO_SIM_BUILD=1; see scripts/run-in-sim.sh) trim the
 # device-only pieces so the tweak links and loads against the iOS simulator SDK:

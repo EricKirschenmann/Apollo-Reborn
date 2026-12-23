@@ -4480,6 +4480,8 @@ static void ApolloShowRedditRateLimitToast(NSTimeInterval seconds) {
                                     UDKeyMicrosoftTranslateRegion: @"",
                                     UDKeyTranslationSkipLanguages: @[],
                                     UDKeyAppleTranslateSheet: @NO,
+                                    UDKeyComposerTranslateButton: @YES,
+                                    UDKeyComposerTranslateEngine: @"auto",
                                     UDKeyEnableAISummaries: @NO,
                                     UDKeyEnableAIPostSummaries: @YES,
                                     UDKeyEnableAICommentSummaries: @YES,
@@ -4979,6 +4981,8 @@ static void ApolloShowRedditRateLimitToast(NSTimeInterval seconds) {
     }
 
     sAppleTranslateSheet = [[NSUserDefaults standardUserDefaults] boolForKey:UDKeyAppleTranslateSheet];
+    sComposerTranslateButton = [[NSUserDefaults standardUserDefaults] boolForKey:UDKeyComposerTranslateButton];
+    sComposerTranslateEngine = [[NSUserDefaults standardUserDefaults] stringForKey:UDKeyComposerTranslateEngine] ?: @"auto";
 
     // Web JSON: read the flag here, but defer the keychain-backed
     // cookie/modhash/username hydration until AFTER the SecItem fishhooks are

@@ -12,6 +12,7 @@
 #import "ApolloMetaFeedRowRecovery.h"
 #import "ApolloMultiredditEdit.h"
 #import "ApolloFeedShortcutsAppearance.h"
+#import "ApolloHolidayLights.h"
 #import "ApolloState.h"
 #import "ApolloThemeRuntime.h"
 #import "UserDefaultConstants.h"
@@ -318,7 +319,7 @@ UIImage *ApolloSubredditClassicMetaFeedIcon(NSInteger index) {
     BOOL compactGrid = usesCompactFourUp && layout == ApolloSubredditFeedLayoutGrid;
     BOOL iconDock = layout == ApolloSubredditFeedLayoutIconDock;
     _feedIndex = feedIndex;
-    _feedIconStyle = sSubredditFeedIconStyle;
+    _feedIconStyle = ApolloFeedShortcutActiveIconStyle();
     self.isAccessibilityElement = YES;
     self.accessibilityTraits = UIAccessibilityTraitButton;
     self.accessibilityLabel = title;
@@ -327,7 +328,7 @@ UIImage *ApolloSubredditClassicMetaFeedIcon(NSInteger index) {
     [self addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
 
     _iconView = [[UIImageView alloc] initWithImage:ApolloFeedShortcutIconImage(feedIndex,
-                                                                               (ApolloSubredditFeedIconStyle)sSubredditFeedIconStyle,
+                                                                               ApolloFeedShortcutActiveIconStyle(),
                                                                                layout,
                                                                                itemCount)];
     _iconView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -338,7 +339,7 @@ UIImage *ApolloSubredditClassicMetaFeedIcon(NSInteger index) {
     _iconBadgeView.userInteractionEnabled = NO;
     ApolloFeedShortcutItemGeometry geometry =
         ApolloFeedShortcutItemGeometryForLayout(layout, itemCount, feedIndex);
-    CGFloat iconSize = ApolloFeedShortcutDisplayIconSize((ApolloSubredditFeedIconStyle)sSubredditFeedIconStyle,
+    CGFloat iconSize = ApolloFeedShortcutDisplayIconSize(ApolloFeedShortcutActiveIconStyle(),
                                                          layout,
                                                          itemCount);
     if (compactSideBySide) iconSize = MIN(iconSize, 28.0);
@@ -2831,6 +2832,8 @@ static void ApolloSubredditIndexStyleHeaderView(UIView *header, UITableView *tab
     gradientLayer.locations = usesDuoTrailingRail
         ? @[@0.0, @0.62, @1.0]
         : @[@0.0, @0.93, @1.0];
+    // Holiday > Lights & Ornaments hangs its lights on the line.
+    ApolloHolidayLightsStyleHeaderLine(separator, gradientLayer, usesDuoTrailingRail ? 0.62 : 0.93);
 
     [header bringSubviewToFront:separator];
     [header bringSubviewToFront:label];
@@ -3701,13 +3704,13 @@ static void ApolloSubredditIndexApplyMetaFeedShortcuts(UITableView *tableView, U
 
     ApolloSubredditFeedLayout layout = ApolloMetaFeedEffectiveLayout(tableView, visibleFeedIndexes);
     if (layout == ApolloSubredditFeedLayoutRows) {
-        if (sSubredditFeedIconStyle == ApolloSubredditFeedIconStyleClassic) {
+        if (ApolloFeedShortcutActiveIconStyle() == ApolloSubredditFeedIconStyleClassic) {
             UIImage *classicIcon = ApolloSubredditClassicMetaFeedIcon(feedIndex);
             if (classicIcon) cell.imageView.image = classicIcon;
             return;
         }
         UIImage *icon = ApolloFeedShortcutIconImage(feedIndex,
-                                                    (ApolloSubredditFeedIconStyle)sSubredditFeedIconStyle,
+                                                    ApolloFeedShortcutActiveIconStyle(),
                                                     ApolloSubredditFeedLayoutRows,
                                                     visibleFeedIndexes.count);
         if (icon) cell.imageView.image = icon;

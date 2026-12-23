@@ -70,6 +70,9 @@ KSCRASH_FILES := \
 # ApolloInsetCardLists.xm must stay after ipad/ApolloPaneContent.xm so its ASTableView
 # constrainedSizeForNodeAtIndexPath: hook is outermost: PaneContent subtracts the safe
 # area from the width it gets, and a card's width already excludes it.
+# ApolloHolidayButtons.xm and ApolloHolidayEffects.xm must stay before
+# ApolloThemeRuntime.xm and ApolloFlairColors.xm: those modules' ASImageNode and
+# flair hooks are outermost and step aside for the holiday art.
 ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloClasses.m \
     $(SRC_DIR)/ApolloFoundationModels.swift \
@@ -83,6 +86,10 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloWhatsNewChristmas.m \
     $(SRC_DIR)/ApolloSnow.m \
     $(SRC_DIR)/ApolloHolidaySnow.xm \
+    $(SRC_DIR)/ApolloRebornThemes.m \
+    $(SRC_DIR)/ApolloHolidayTheme.m \
+    $(SRC_DIR)/settings/ApolloHolidayThemeViewController.m \
+    $(SRC_DIR)/settings/ApolloSettingsSlider.m \
     $(WHATS_NEW_GEN_M) \
     $(SRC_DIR)/Tweak.xm \
     $(SRC_DIR)/ApolloCommon.m \
@@ -106,6 +113,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloDuoSubsChromeHooks.xm \
     $(SRC_DIR)/ApolloProfilePagination.xm \
     $(SRC_DIR)/ApolloListEmptyState.xm \
+    $(SRC_DIR)/ApolloSpinnerSafeArea.xm \
     $(SRC_DIR)/ApolloGatedSubreddit.m \
     $(SRC_DIR)/ApolloShowHiddenPosts.m \
     $(SRC_DIR)/ApolloShowHiddenPostsMerge.m \
@@ -263,6 +271,10 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloTabBarTitles.xm \
     $(SRC_DIR)/ApolloTabBarStyle.xm \
     $(SRC_DIR)/ApolloHolidayTabIcons.xm \
+    $(SRC_DIR)/ApolloHolidayArt.m \
+    $(SRC_DIR)/ApolloHolidayButtons.xm \
+    $(SRC_DIR)/ApolloHolidayEffects.xm \
+    $(SRC_DIR)/ApolloHolidayLights.xm \
     $(SRC_DIR)/ApolloScrollEdgePopFix.xm \
     $(SRC_DIR)/ApolloInterruptibleNavTransition.xm \
     $(SRC_DIR)/ApolloSystemBackSwipeGuard.xm \
@@ -320,6 +332,7 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloSavedItemsDeduplicator.m \
     $(SRC_DIR)/ApolloSavedCategories.xm \
     $(SRC_DIR)/ApolloSwiftIvarBridge.swift \
+    $(SRC_DIR)/ApolloCommentSnapshots.swift \
     $(SRC_DIR)/ApolloUserFlair.xm \
     $(SRC_DIR)/ApolloOwnCommentFlair.xm \
     $(SRC_DIR)/ApolloFlairColors.xm \

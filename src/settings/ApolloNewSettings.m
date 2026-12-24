@@ -20,11 +20,20 @@
 static NSArray<ApolloNewSetting *> *ApolloNewSettingsListed(void) {
     return @[
         // Next release
+
+        // v4.3.0
+        [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Interface", @"Search Bars" ]
+                              available:^BOOL {
+                                  if (@available(iOS 26.0, *)) return IsLiquidGlass();
+                                  return NO;
+                              }],
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Interface", @"Customize Editor Toolbar" ]],
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Language" ]],
         [ApolloNewSetting settingAtPath:@[ @"Appearance", @"Theme Manager", @"Holiday" ]],
+        [ApolloNewSetting settingAtPath:@[ @"General", @"Translation", @"Translate Button" ]],
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Posts & Feeds", @"Show Outside Apollo" ]
                               available:^BOOL { return sFloatingPostTabs && ApolloFloatingTabsOutsideSupported(); }],
+        [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Anime Lookup" ]],
 
         // v4.2.1
         [ApolloNewSetting settingAtPath:@[ @"What's New" ]],
@@ -32,11 +41,6 @@ static NSArray<ApolloNewSetting *> *ApolloNewSettingsListed(void) {
                               available:^BOOL { return ApolloDeviceIsDuo() && IsLiquidGlass(); }],
         [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"iPhone Duo", @"Link Posts" ]
                               available:^BOOL { return ApolloDeviceIsDuo() && IsLiquidGlass() && sDuoLandscapeLayout == 1; }],
-        [ApolloNewSetting settingAtPath:@[ @"Apollo Reborn", @"Interface", @"Search Bars" ]
-                              available:^BOOL {
-                                  if (@available(iOS 26.0, *)) return IsLiquidGlass();
-                                  return NO;
-                              }],
         // App icons: each one's pack screen lists it by name.
         [ApolloNewSetting settingAtPath:@[ @"App Icon", @"Classics", @"Fossil Noel" ]
                               available:^BOOL { return ApolloLiquidGlassIconListed(@"LG-fossil-noel"); }],

@@ -91,6 +91,7 @@ static BOOL ApolloComposerTranslateLanguageOffered(NSString *code) {
 }
 
 static NSString *ApolloComposerTranslateDeviceLanguage(void) {
+    // The iPhone's language, not the one picked for the app.
     return ApolloComposerTranslationBaseLanguageCode(ApolloAppLanguageDeviceLanguages().firstObject) ?: @"en";
 }
 

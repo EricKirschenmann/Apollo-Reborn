@@ -226,6 +226,7 @@ static NSString *ApolloJoinPieces(NSArray<ApolloUIPiece *> *pieces) {
     NSDictionary<NSString *, NSString *> *_shoutedKeys; // "MARK READ" -> "Mark Read"
     NSDictionary<NSString *, NSString *> *_titledKeys;  // "Nsfw Media" -> "NSFW Media": iOS recases section titles
     NSDictionary<NSString *, NSArray<ApolloUITemplate *> *> *_templatesByWord;
+    NSSet<NSString *> *_final;                          // the app's words that stay as they are, see init
     NSCache<NSString *, id> *_results;
     NSLocale *_locale;
 }
@@ -280,6 +281,7 @@ static NSString *ApolloJoinPieces(NSArray<ApolloUIPiece *> *pieces) {
             if (exact[translation] && ![translation isEqualToString:key]) [final addObject:translation];
         }];
         [exact removeObjectsForKeys:final.allObjects];
+        _final = final;
         _exact = exact;
         _shoutedKeys = shouted;
         _titledKeys = titled;
@@ -583,6 +585,17 @@ static NSCharacterSet *ApolloEdgeCharacters(void) {
 
 #pragma mark Spoken text
 
+// "Photo, Link, Bold" after "Toolbar preview: ". nil unless every one of them is the app's.
+- (NSString *)spokenNames:(NSString *)text {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *name in [text componentsSeparatedByString:@", "]) {
+        NSString *known = [self exactTranslation:name] ?: [_final member:name];
+        if (!known) return nil;
+        [names addObject:known];
+    }
+    return [names componentsJoinedByString:@", "];
+}
+
 // "a, b, c" with every part translated that can be. nil when the first part isn't the app's.
 - (NSString *)spokenList:(NSString *)text separator:(NSString *)separator until:(BOOL (^)(NSString *part))isLast {
     NSMutableArray<NSString *> *parts = [[text componentsSeparatedByString:separator] mutableCopy];
@@ -593,6 +606,7 @@ static NSCharacterSet *ApolloEdgeCharacters(void) {
             translated = [self translationForText:[separator stringByAppendingString:part]];
             translated = [translated stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ,、，"]];
         }
+        if (!translated && i > 0 && [separator isEqualToString:@": "]) translated = [self spokenNames:part];
         if (!translated && isLast) break; // someone's own words from here on
         if (!translated && i == 0) return nil;
         if (translated) parts[i] = translated;

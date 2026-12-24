@@ -122,7 +122,6 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloSpinnerSafeArea.xm \
     $(SRC_DIR)/ApolloGatedSubreddit.m \
     $(SRC_DIR)/ApolloShowHiddenPosts.m \
-    $(SRC_DIR)/ApolloShowHiddenPostsMerge.m \
     $(SRC_DIR)/ApolloShowHiddenPostsHooks.xm \
     $(SRC_DIR)/ApolloShowHiddenPostsSettings.xm \
     $(SRC_DIR)/ApolloEmptyFeedNextPage.xm \
@@ -226,17 +225,12 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloNativeGiphyComment.m \
     $(SRC_DIR)/ApolloComposerToolbarTint.xm \
     $(SRC_DIR)/ApolloComposerGlassToolbar.xm \
-    $(SRC_DIR)/ApolloComposerTranslate.xm \
-    $(SRC_DIR)/ApolloComposerTranslateText.m \
-    $(SRC_DIR)/ApolloComposerTranslation.swift \
     $(SRC_DIR)/ApolloComposerLayout.xm \
     $(SRC_DIR)/ApolloComposerMentionGuard.xm \
     $(SRC_DIR)/ApolloPostComposerStyle.xm \
     $(SRC_DIR)/ApolloEditorToolbar.xm \
     $(SRC_DIR)/ApolloEditorToolbarLayout.m \
     $(SRC_DIR)/ApolloMarkdownBodyCleanup.xm \
-    $(SRC_DIR)/ApolloSpoilerReveal.m \
-    $(SRC_DIR)/ApolloSpoilerRevealCopies.xm \
     $(SRC_DIR)/ApolloGiphyClient.m \
     $(SRC_DIR)/GiphyPickerViewController.m \
     $(SRC_DIR)/ApolloCommentVoteInsights.m \
@@ -352,7 +346,6 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloOwnCommentFlair.xm \
     $(SRC_DIR)/ApolloFlairColors.xm \
     $(SRC_DIR)/ApolloBoldPostTitles.xm \
-    $(SRC_DIR)/ApolloPostTitleTags.xm \
     $(SRC_DIR)/ApolloNativeActionMenus.xm \
     $(SRC_DIR)/ApolloContextMenuPreviewTheme.xm \
     $(SRC_DIR)/ApolloPostPreviewWindowGuard.xm \
@@ -362,7 +355,6 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloRedditVideoPlaylist.m \
     $(SRC_DIR)/ApolloRedditVideoPlaylistProtocol.xm \
     $(SRC_DIR)/ApolloHouston.xm \
-    $(SRC_DIR)/ApolloOfflineLibrary.m \
     $(SRC_DIR)/ApolloRedgifsTokenRefresh.m \
     $(SRC_DIR)/ApolloSportsClipResolver.m \
     $(SRC_DIR)/ApolloSportsClips.xm \
@@ -391,20 +383,11 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/ApolloYouTubePlayback.m \
     $(SRC_DIR)/ApolloYouTubeCaptions.xm \
     $(SRC_DIR)/ApolloYouTubePiP.xm \
-    $(SRC_DIR)/ApolloYouTubeFullscreen.xm \
-    $(SRC_DIR)/ApolloYouTubeInPost.xm \
-    $(SRC_DIR)/ApolloYouTubeLinks.m \
     $(SRC_DIR)/ApolloPictureInPicture.xm \
     $(SRC_DIR)/ApolloPiPPolicy.m \
     $(SRC_DIR)/ApolloScrollToTop.xm \
     $(SRC_DIR)/ApolloInboxCommentScroll.xm \
     $(SRC_DIR)/ApolloFloatingTabs.xm \
-    $(SRC_DIR)/ApolloAnimeDetection.m \
-    $(SRC_DIR)/ApolloAnimeTracker.m \
-    $(SRC_DIR)/ApolloAnimeTitleAssist.m \
-    $(SRC_DIR)/ApolloAnimeTrackerAuth.m \
-    $(SRC_DIR)/ApolloAnimeLookupViewController.m \
-    $(SRC_DIR)/ApolloAnimeTrackerMenu.xm \
     $(SRC_DIR)/ApolloFloatingTabsCrests.m \
     $(SRC_DIR)/ApolloFloatingTabsCrestFace.m \
     $(SRC_DIR)/ApolloFloatingTabsActivity.swift \
@@ -531,7 +514,6 @@ ApolloReborn_FILES = \
     $(SRC_DIR)/settings/InlineMediaSettingsViewController.m \
     $(SRC_DIR)/settings/InfoRowSettingsViewController.m \
     $(SRC_DIR)/settings/ApolloOpenInAppViewController.m \
-    $(SRC_DIR)/settings/ApolloAnimeLookupSettingsViewController.m \
     $(SRC_DIR)/settings/ApolloLinkCompanionViewController.m \
     $(SRC_DIR)/settings/ApolloLinkCompanionIconData.m \
     $(SRC_DIR)/settings/TranslationSettingsViewController.m \
@@ -641,21 +623,6 @@ ifeq ($(HOUSTON_SOURCES),)
 $(error No Houston sources in $(HOUSTON_DIR)/Sources/Houston; run git submodule update --init --recursive)
 endif
 ApolloReborn_FILES += $(HOUSTON_SOURCES)
-
-# Anime Lookup: MyAnimeList asks that an API Client ID isn't published, so the
-# project's is not in the repo. A build with APOLLO_MAL_CLIENT_ID in its
-# environment (the workflows pass the MAL_CLIENT_ID secret, a maintainer exports
-# it) compiles it in, and MyAnimeList sign-in is one tap. A build without it
-# asks for a pasted Client ID in Settings instead. The notice below says which
-# one a build is, without printing the id. Theos keys object files on the
-# flags, so setting or clearing the variable rebuilds on its own.
-ifneq ($(strip $(APOLLO_MAL_CLIENT_ID)),)
-ApolloReborn_CFLAGS += -DAPOLLO_MAL_CLIENT_ID=$(strip $(APOLLO_MAL_CLIENT_ID))
-$(info [ApolloReborn] Anime Lookup: MyAnimeList client ID set, sign-in is one tap)
-else
-$(info [ApolloReborn] Anime Lookup: no APOLLO_MAL_CLIENT_ID, MyAnimeList sign-in asks for a pasted Client ID)
-endif
-
 # Last, so its hooks are outermost: they tell the app's own reads of a text (the
 # English original) from iOS's (what is on screen) by their direct caller.
 ApolloReborn_FILES += $(SRC_DIR)/localization/ApolloAppLanguageReading.m

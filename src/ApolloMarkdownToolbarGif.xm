@@ -1,7 +1,7 @@
 #import "ApolloMarkdownToolbarGif.h"
 #import "ApolloComposerGlassToolbar.h"
-#import "ApolloEditorToolbar.h"
 #import "ApolloComposerTranslate.h"
+#import "ApolloEditorToolbar.h"
 #import "ApolloCommon.h"
 #import "ApolloThemeRuntime.h"
 #import "ApolloGiphyClient.h"

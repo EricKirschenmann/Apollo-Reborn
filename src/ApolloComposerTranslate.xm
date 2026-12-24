@@ -39,6 +39,7 @@
 #import "ApolloSwiftRuntime.h"
 #import "ApolloThemeRuntime.h"
 #import "UserDefaultConstants.h"
+#import "localization/ApolloAppLanguage.h"
 #import "settings/TranslationSettingsViewController.h"
 
 #import <objc/runtime.h>
@@ -90,7 +91,7 @@ static BOOL ApolloComposerTranslateLanguageOffered(NSString *code) {
 }
 
 static NSString *ApolloComposerTranslateDeviceLanguage(void) {
-    return ApolloComposerTranslationBaseLanguageCode(NSLocale.preferredLanguages.firstObject) ?: @"en";
+    return ApolloComposerTranslationBaseLanguageCode(ApolloAppLanguageDeviceLanguages().firstObject) ?: @"en";
 }
 
 static NSArray<NSString *> *ApolloComposerTranslateRecentLanguages(void) {
